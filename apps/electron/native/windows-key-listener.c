@@ -85,6 +85,33 @@ static BOOL AreRequiredModifiersPressed(void) {
     return TRUE;
 }
 
+/**
+ * Keep the focused window out of menu mode when the hotkey involves Alt.
+ *
+ * Windows opens a window's menu bar (the File/Edit/View access-key overlay) when
+ * Alt is pressed and released with no other key in between. An Alt hotkey hits
+ * exactly that case here, because the hook below swallows the chord's main key:
+ * the focused window only ever sees a lone Alt tap. It drops into menu mode and
+ * then eats the Ctrl+V that windows-fast-paste injects a moment later, so the
+ * transcript is silently dropped (Notepad++) or lands somewhere unexpected.
+ *
+ * Masking is the standard cure: while Alt is still held, inject a key nothing
+ * binds so Windows counts the Alt as part of a combination and the matching
+ * Alt-up stays inert. VK_NONAME is reserved and produces no character. The
+ * injected events come back through this hook flagged LLKHF_INJECTED and are
+ * ignored there, so this cannot recurse.
+ */
+static void MaskAltMenuActivation(void) {
+    INPUT mask[2];
+    ZeroMemory(mask, sizeof(mask));
+    mask[0].type = INPUT_KEYBOARD;
+    mask[0].ki.wVk = VK_NONAME;
+    mask[1].type = INPUT_KEYBOARD;
+    mask[1].ki.wVk = VK_NONAME;
+    mask[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    SendInput(2, mask, sizeof(INPUT));
+}
+
 static void EmitRecordModifiers(void) {
     char buf[256] = "";
     int len = 0;
@@ -250,6 +277,14 @@ LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
         BOOL isModifierEvent = IsCtrlVk(kbd->vkCode) || IsAltVk(kbd->vkCode) ||
                                IsShiftVk(kbd->vkCode) || IsWinVk(kbd->vkCode);
 
+        /* Our own masking keystrokes (see MaskAltMenuActivation) come back
+           through this hook. Pass them straight along: they are synthetic, and
+           treating one as a real key press would look like the user pressed
+           something while the hotkey was held. */
+        if (kbd->vkCode == VK_NONAME && (kbd->flags & LLKHF_INJECTED)) {
+            return CallNextHookEx(g_hook, nCode, wParam, lParam);
+        }
+
         if (g_record_mode && isDown) {
             if (kbd->vkCode == VK_ESCAPE) {
                 printf("RECORD_CANCEL\n");
@@ -319,6 +354,10 @@ LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
                     g_isKeyDown = TRUE;
                     printf("KEY_DOWN\n");
                     fflush(stdout);
+                    /* Modifier-only hotkeys (the Windows default is Right Alt)
+                       are never suppressed, so the focused window sees the bare
+                       Alt tap unless we mask it. */
+                    if (g_altDown) MaskAltMenuActivation();
                 }
             } else if (isUp) {
                 if (g_isKeyDown && !AreRequiredModifiersPressed()) {
@@ -336,6 +375,10 @@ LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
                     g_isKeyDown = TRUE;
                     printf("KEY_DOWN\n");
                     fflush(stdout);
+                    /* The chord's main key is suppressed below, so for an Alt
+                       chord (e.g. Alt+X) the window would otherwise see nothing
+                       but a lone Alt tap and open its menu bar. */
+                    if (g_altDown) MaskAltMenuActivation();
                 }
                 /* Suppress the key event globally so Windows doesn't process it.
                    This fires on both the initial press and held-key repeats.
