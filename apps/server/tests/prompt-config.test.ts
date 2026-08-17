@@ -1,188 +1,61 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  __resetCleanupPromptConfigForTests,
   BUNDLED_CLEANUP_PROMPT_CONFIG,
-  CLEANUP_PROMPT_CONFIG_SCHEMA,
   ensureCleanupPromptConfigFresh,
   getCleanupPromptConfig,
   refreshCleanupPromptConfig,
 } from "../src/lib/editor/prompt-config.js";
 
-function cloudConfig(overrides: Record<string, unknown> = {}) {
-  return {
-    ...structuredClone(BUNDLED_CLEANUP_PROMPT_CONFIG),
-    // Marker so we can tell the cloud copy apart from the bundled one.
-    presets: {
-      ...BUNDLED_CLEANUP_PROMPT_CONFIG.presets,
-      low: "CLOUD LOW PRESET",
-    },
-    ...overrides,
-  };
-}
-
 /**
- * `/v2/config` wraps the cleanup prompt config under `prompts` (alongside
- * region/industry suggestions the prompt-config fetcher ignores).
+ * Upstream fetched these prompts from Freestyle Cloud at runtime. This fork
+ * ships them instead, so the contract under test is the inverse of upstream's:
+ * the bundled config is always what gets used, and nothing reaches the network.
  */
-function cloudPayload(overrides: Record<string, unknown> = {}) {
-  return {
-    prompts: cloudConfig(overrides),
-    suggestedLanguages: [{ code: "en", label: "English" }],
-    industryVocabulary: [],
-    industryToneDefaults: null,
-  };
-}
-
-describe("cleanup prompt config fetcher", () => {
-  beforeEach(() => {
-    __resetCleanupPromptConfigForTests();
-  });
-
+describe("cleanup prompt config", () => {
   afterEach(() => {
     vi.restoreAllMocks();
-    __resetCleanupPromptConfigForTests();
   });
 
-  it("returns the bundled config before any fetch", () => {
+  it("serves the bundled config", () => {
     expect(getCleanupPromptConfig()).toBe(BUNDLED_CLEANUP_PROMPT_CONFIG);
   });
 
-  it("adopts a valid cloud payload", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify(cloudPayload()), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }),
-    );
-
+  it("keeps serving the bundled config after a refresh", async () => {
     await refreshCleanupPromptConfig();
-
-    expect(getCleanupPromptConfig().presets.low).toBe("CLOUD LOW PRESET");
-  });
-
-  it("keeps the bundled config when the fetch fails (offline)", async () => {
-    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
-
-    await refreshCleanupPromptConfig();
-
-    expect(getCleanupPromptConfig()).toBe(BUNDLED_CLEANUP_PROMPT_CONFIG);
-  });
-
-  it("keeps the previous cloud config when a later refresh fails", async () => {
-    vi.spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify(cloudPayload()), { status: 200 }),
-      )
-      .mockRejectedValueOnce(new Error("offline"));
-
-    await refreshCleanupPromptConfig();
-    expect(getCleanupPromptConfig().presets.low).toBe("CLOUD LOW PRESET");
-
-    // A subsequent failed refresh must NOT clear the last-good copy.
-    await refreshCleanupPromptConfig();
-    expect(getCleanupPromptConfig().presets.low).toBe("CLOUD LOW PRESET");
-  });
-
-  it("ignores a payload with an unknown schema", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(
-        JSON.stringify(
-          cloudPayload({ schema: CLEANUP_PROMPT_CONFIG_SCHEMA + 99 }),
-        ),
-        { status: 200 },
-      ),
-    );
-
-    await refreshCleanupPromptConfig();
-
-    expect(getCleanupPromptConfig()).toBe(BUNDLED_CLEANUP_PROMPT_CONFIG);
-  });
-
-  it("ignores a structurally invalid payload", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify({ schema: CLEANUP_PROMPT_CONFIG_SCHEMA }), {
-        status: 200,
-      }),
-    );
-
-    await refreshCleanupPromptConfig();
-
-    expect(getCleanupPromptConfig()).toBe(BUNDLED_CLEANUP_PROMPT_CONFIG);
-  });
-
-  it("ignores a payload whose preset/tone bodies are not strings", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(
-        JSON.stringify(
-          cloudPayload({
-            presets: { low: 42, medium: "m", high: "h" },
-          }),
-        ),
-        { status: 200 },
-      ),
-    );
-
-    await refreshCleanupPromptConfig();
-
-    expect(getCleanupPromptConfig()).toBe(BUNDLED_CLEANUP_PROMPT_CONFIG);
-  });
-
-  it("ignores a non-2xx response", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response("nope", { status: 500 }),
-    );
-
-    await refreshCleanupPromptConfig();
-
-    expect(getCleanupPromptConfig()).toBe(BUNDLED_CLEANUP_PROMPT_CONFIG);
-  });
-
-  it("dedupes concurrent refreshes into a single fetch", async () => {
-    let resolveFetch: (r: Response) => void = () => {};
-    const gate = new Promise<Response>((resolve) => {
-      resolveFetch = resolve;
-    });
-    const fetchMock = vi
-      .spyOn(globalThis, "fetch")
-      .mockReturnValue(gate as unknown as Promise<Response>);
-
-    const all = Promise.all([
-      refreshCleanupPromptConfig(),
-      refreshCleanupPromptConfig(),
-      refreshCleanupPromptConfig(),
-    ]);
-
-    // Release the single in-flight fetch shared by all three callers.
-    resolveFetch(new Response(JSON.stringify(cloudPayload()), { status: 200 }));
-    await all;
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
-
-  it("ensureCleanupPromptConfigFresh does not refetch while fresh", async () => {
-    const fetchMock = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValue(
-        new Response(JSON.stringify(cloudPayload()), { status: 200 }),
-      );
-
-    await ensureCleanupPromptConfigFresh();
     await ensureCleanupPromptConfigFresh();
 
-    // Second call is a no-op because the config is still fresh.
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(getCleanupPromptConfig()).toBe(BUNDLED_CLEANUP_PROMPT_CONFIG);
   });
 
-  it("fetches the cloud config endpoint", async () => {
-    const fetchMock = vi
+  it("never fetches anything", async () => {
+    const fetchSpy = vi
       .spyOn(globalThis, "fetch")
-      .mockResolvedValue(
-        new Response(JSON.stringify(cloudPayload()), { status: 200 }),
-      );
+      .mockRejectedValue(new Error("no network calls expected"));
 
     await refreshCleanupPromptConfig();
+    await ensureCleanupPromptConfigFresh();
+    getCleanupPromptConfig();
 
-    const url = fetchMock.mock.calls[0]?.[0] as string;
-    expect(url).toContain("/v2/config");
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("keeps every intensity preset inside a per-request token budget", () => {
+    // Groq's free tier caps tokens-per-minute per model (8k for the
+    // gpt-oss-20b class). The cloud-served `medium` preset was ~39.5k chars
+    // (~9.9k tokens) on its own, which failed every cleanup call before the
+    // transcript was even appended. Budget the preset bodies well under that
+    // so a prompt edit can't silently break cleanup again: ~4 chars/token, so
+    // 20k chars is ~5k tokens, leaving room for tone/language blocks and the
+    // transcript itself.
+    const MAX_PRESET_CHARS = 20_000;
+
+    for (const [level, body] of Object.entries(
+      BUNDLED_CLEANUP_PROMPT_CONFIG.presets,
+    )) {
+      expect(
+        body.length,
+        `${level} preset is ${body.length} chars, over the ${MAX_PRESET_CHARS} budget`,
+      ).toBeLessThanOrEqual(MAX_PRESET_CHARS);
+    }
   });
 });
