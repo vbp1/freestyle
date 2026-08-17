@@ -57,6 +57,9 @@ apps/electron/resources/whisper/
 # Test artifacts
 test-results/
 
+# Local build logs (e.g. `pnpm build:win > build-win.log`)
+build-*.log
+
 # Local-only env files (keep .env.example tracked)
 .env
 .env.local
