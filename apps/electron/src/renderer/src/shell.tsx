@@ -1,9 +1,6 @@
 import markDark from "@renderer/assets/mark-dark.svg";
 import markLight from "@renderer/assets/mark-light.svg";
-import {
-  CloudProfileButton,
-  UpgradeCtaCard,
-} from "@renderer/components/cloud-profile";
+import { CloudProfileButton } from "@renderer/components/cloud-profile";
 import { Badge } from "@renderer/components/ui/badge";
 import { UpdateBanner } from "@renderer/components/update-banner";
 import { useCloudAuth } from "@renderer/lib/auth-context";
@@ -302,7 +299,6 @@ export default function AppShell(): React.JSX.Element {
             <NavList items={footerNav} />
           </>
         ) : null}
-        <UpgradeCtaCard />
         <div
           className="border-sidebar-border mx-3 mt-2 border-t pt-2"
           style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}

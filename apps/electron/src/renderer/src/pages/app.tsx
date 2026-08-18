@@ -364,13 +364,13 @@ interface TranscribeResult {
 }
 
 /**
- * Error text attached to usage-limit results. The interactive prompt (with an
- * "Upgrade to Pro" action) is shown by the main process via
- * `window.api.cloudPromptUpgrade()` — this string only surfaces where a plain
+ * Error text attached to usage-limit results. The interactive prompt (with a
+ * way into model settings) is shown by the main process via
+ * `window.api.cloudPromptUsageLimit()` — this string only surfaces where a plain
  * error message is needed.
  */
 const USAGE_LIMIT_DIALOG_MESSAGE =
-  "You've used your free Freestyle Cloud dictation for this week. Upgrade to Pro for unlimited dictation, or switch to a local or bring-your-own-key model in Settings > Models.";
+  "You've used your Freestyle Cloud dictation for this week. Switch to a local or bring-your-own-key model in Settings > Models to keep dictating.";
 
 /**
  * The app context (process name + window title) can contain characters
@@ -567,7 +567,7 @@ export default function AppPage(): React.JSX.Element {
         }
         if (results.some((r) => r.usageExceeded)) {
           hidePill();
-          void window.api.cloudPromptUpgrade();
+          void window.api.cloudPromptUsageLimit();
           return;
         }
         const errMsg = results.find((r) => r.error)?.error;
@@ -914,7 +914,7 @@ export default function AppPage(): React.JSX.Element {
               setPillNotice("limit");
             } else if (pillActiveRef.current) {
               hidePill();
-              void window.api.cloudPromptUpgrade();
+              void window.api.cloudPromptUsageLimit();
             }
             return;
           }
@@ -1584,7 +1584,7 @@ export default function AppPage(): React.JSX.Element {
       if (streamError?.code === "usage_exceeded") {
         streamerRef.current.cancel();
         hidePill();
-        void window.api.cloudPromptUpgrade();
+        void window.api.cloudPromptUsageLimit();
         return;
       }
 

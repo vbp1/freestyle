@@ -1,4 +1,3 @@
-import { Badge } from "@renderer/components/ui/badge";
 import { Button } from "@renderer/components/ui/button";
 import {
   DropdownMenu,
@@ -10,11 +9,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@renderer/components/ui/dropdown-menu";
-import { Progress } from "@renderer/components/ui/progress";
-import { useUpgradeModal } from "@renderer/components/upgrade-modal";
 import { useCloudAuth } from "@renderer/lib/auth-context";
-import { formatNumber } from "@renderer/lib/format";
-import { usagePercent, useCloudUsage } from "@renderer/lib/use-cloud-usage";
 import {
   useActiveOrganization,
   useListOrganizations,
@@ -27,7 +22,6 @@ import {
   ChevronsUpDown,
   CircleHelp,
   Cloud,
-  CreditCard,
   Loader2,
   LogIn,
   LogOut,
@@ -38,46 +32,8 @@ import { useNavigate } from "react-router";
 const ROW =
   "flex w-full items-center gap-2.5 rounded-[7px] border border-transparent px-2.5 py-1.5 text-[13px] transition-colors";
 
-export function UpgradeCtaCard(): React.JSX.Element | null {
-  const { user } = useCloudAuth();
-  const { balance, isPro } = useCloudUsage(!!user);
-  const { openUpgradeModal } = useUpgradeModal();
-
-  if (!user || isPro || !balance) return null;
-
-  const pct = usagePercent(balance);
-
-  return (
-    <div
-      className="glass-card mx-3 mt-2 rounded-[10px] border p-3"
-      style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-    >
-      <div className="text-foreground text-[12px] font-medium">
-        {formatNumber(balance.remaining)}
-        <span className="text-muted-foreground font-normal">
-          {" "}
-          / {formatNumber(balance.limit)}
-        </span>{" "}
-        words left
-      </div>
-      <Progress value={pct} className="mt-1.5 h-1.5" />
-      <p className="text-muted-foreground mt-2.5 text-[11px] leading-snug">
-        Currently on a free plan, upgrade to Pro for unlimited dictation.
-      </p>
-      <Button
-        size="sm"
-        onClick={() => openUpgradeModal()}
-        className="mt-2.5 w-full"
-      >
-        Upgrade to Pro
-      </Button>
-    </div>
-  );
-}
-
 export function CloudProfileButton(): React.JSX.Element {
   const { user, loading, signingIn, signIn, signOut } = useCloudAuth();
-  const { isPro, balance, openBillingPortal } = useCloudUsage(!!user);
   const { data: activeOrg } = useActiveOrganization(!!user);
   const { data: orgs } = useListOrganizations(!!user);
   const setActiveOrg = useSetActiveOrganization();
@@ -149,22 +105,11 @@ export function CloudProfileButton(): React.JSX.Element {
             <span className="text-foreground block min-w-0 truncate font-medium">
               {user.name || user.email}
             </span>
-            <span className="mt-0.5 flex items-center gap-1.5">
-              {activeOrg ? (
-                <span className="text-muted-foreground min-w-0 truncate text-[11px]">
-                  {activeOrg.name}
-                </span>
-              ) : null}
-              {balance == null ? null : isPro ? (
-                <Badge className="mono h-4 shrink-0 px-1.5 text-[9px] uppercase tracking-[0.12em]">
-                  Pro
-                </Badge>
-              ) : (
-                <span className="text-muted-foreground min-w-0 truncate text-[11px]">
-                  Free plan
-                </span>
-              )}
-            </span>
+            {activeOrg ? (
+              <span className="text-muted-foreground mt-0.5 block min-w-0 truncate text-[11px]">
+                {activeOrg.name}
+              </span>
+            ) : null}
           </span>
           <ChevronsUpDown className="text-muted-foreground size-3.5 shrink-0" />
         </button>
@@ -221,15 +166,6 @@ export function CloudProfileButton(): React.JSX.Element {
                 })}
               </DropdownMenuSubContent>
             </DropdownMenuSub>
-            <DropdownMenuSeparator />
-          </>
-        ) : null}
-        {isPro ? (
-          <>
-            <DropdownMenuItem onSelect={() => void openBillingPortal()}>
-              <CreditCard />
-              Manage subscription
-            </DropdownMenuItem>
             <DropdownMenuSeparator />
           </>
         ) : null}

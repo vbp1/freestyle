@@ -8,7 +8,6 @@ import { Hono } from "hono";
 import { capture, captureException, getDeviceId } from "../lib/posthog.js";
 import apiKeys from "./api-keys.js";
 import auth from "./auth.js";
-import billing from "./billing.js";
 import configRoute from "./config.js";
 import dictionary from "./dictionary.js";
 import dismissedNotifications from "./dismissed-notifications.js";
@@ -20,11 +19,9 @@ import org from "./org.js";
 import outputRoute from "./output.js";
 import pluginsRoute from "./plugins.js";
 import postProcessRoute from "./post-process-route.js";
-import pricing from "./pricing.js";
 import settings from "./settings.js";
 import streamRoute from "./stream.js";
 import transcribe, { transcribePreWarmRoute } from "./transcribe.js";
-import usage from "./usage.js";
 import vocabulary from "./vocabulary.js";
 import whisper from "./whisper.js";
 
@@ -75,9 +72,6 @@ const apiRouter = new Hono()
   .route("/post-process", postProcessRoute)
   .route("/output", outputRoute)
   .route("/events", eventsRoute)
-  .route("/usage", usage)
-  .route("/billing", billing)
-  .route("/pricing", pricing)
   .route("/org", org)
   .route("/plugins", pluginsRoute)
   .route("/whisper", whisper)

@@ -251,12 +251,10 @@ export function useSetActiveOrganization() {
       }
     },
     onSettled: () => {
-      // Refetch the active org, and re-resolve usage/plan since it's scoped to
-      // the now-active org.
+      // Refetch the active org.
       void queryClient.invalidateQueries({
         queryKey: queryKeys.cloud.activeOrg,
       });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.cloud.usage });
       // Preferences (cleanup tones/languages), vocabulary, and profile fields
       // are per-org too. The server re-pulled the new org's snapshot into the
       // local settings/vocabulary tables before this response returned (see the

@@ -57,7 +57,6 @@ const TIMEOUT_PREFIXES = [
   "/api/history",
   "/api/models",
   "/api/plugins",
-  "/api/usage",
   "/api/org",
 ];
 

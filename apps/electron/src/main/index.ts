@@ -2359,8 +2359,8 @@ app.whenReady().then(async () => {
     if (typeof url !== "string") return false;
     try {
       const parsed = new URL(url);
-      // mailto: is allowed for support/sales links (e.g. "Contact sales" in
-      // the upgrade modal); everything else must be http(s).
+      // mailto: is allowed for support links; everything else must be
+      // http(s).
       if (
         parsed.protocol !== "https:" &&
         parsed.protocol !== "http:" &&
@@ -2390,21 +2390,20 @@ app.whenReady().then(async () => {
     return true;
   });
 
-  // Shown when Freestyle Cloud reports the free-tier usage limit is exhausted.
-  // "Upgrade" deep-links into the dashboard with `?upgrade=1`, which the
-  // renderer's UpgradeModalProvider reads to auto-open the Pro upsell modal.
-  ipcMain.handle("cloud:prompt-upgrade", async () => {
+  // Shown when Freestyle Cloud reports its weekly usage limit is exhausted.
+  // This build sells nothing, so the way out is a different voice model.
+  ipcMain.handle("cloud:prompt-usage-limit", async () => {
     const { response } = await dialog.showMessageBox({
       type: "info",
       message: "Usage limit reached",
       detail:
-        "You've used your free Freestyle Cloud dictation for this week. Upgrade to Pro for unlimited dictation, or switch to a local or bring-your-own-key model in Settings > Models.",
-      buttons: ["Upgrade to Pro", "Not Now"],
+        "You've used your Freestyle Cloud dictation for this week. Switch to a local or bring-your-own-key model in Settings > Models to keep dictating.",
+      buttons: ["Open Models", "Not Now"],
       defaultId: 0,
       cancelId: 1,
     });
     if (response !== 0) return false;
-    showSettingsWindow("/today?upgrade=1");
+    showSettingsWindow("/settings/models");
     return true;
   });
 
