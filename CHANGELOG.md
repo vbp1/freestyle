@@ -1,4 +1,32 @@
 # Changelog
+## 0.8.0
+
+First release of this fork. Based on upstream 0.7.1, which is the last
+version that still supports bring-your-own-key providers.
+
+### New Features
+
+- Removed Remix: the second hotkey, its capture/chat surfaces, the agent runs
+  behind them, the onboarding step that taught it, and the three database
+  tables it wrote to.
+- Removed usage tracking and billing: the "Usage and Billing" settings
+  section, the free-plan card in the left nav, the Pro upsell modal, the plan
+  badge and subscription management in the account menu, and the local routes
+  that proxied usage, pricing and checkout.
+
+### Bug Fixes
+
+- Dictation now pastes correctly with an Alt hotkey on Windows. The keyboard
+  hook swallowed the chord's main key, leaving the focused window to read the
+  bare Alt as "open the menu bar" and eat the paste that followed.
+- LLM cleanup no longer fails on every dictation. The prompts are shipped with
+  the build instead of fetched from Freestyle Cloud, whose `medium` preset had
+  grown past a Groq free-tier per-minute token limit on its own.
+
+### Internal Changes
+
+- Updates are served from this fork's repository, not upstream's.
+
 ## 0.7.1
 
 ### New Features ✨
