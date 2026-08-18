@@ -15,7 +15,6 @@ export * from "./plugins.js";
 export * from "./post-process.js";
 export * from "./profile.js";
 export * from "./query.js";
-export * from "./remix.js";
 export * from "./server.js";
 export * from "./settings.js";
 export * from "./vocabulary.js";

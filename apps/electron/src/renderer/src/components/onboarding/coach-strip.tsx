@@ -3,8 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 // ---------------------------------------------------------------------------
 // Coach strip — the keycap sentence, status dot, and live waveform shared by
-// onboarding's draft and remix steps. Extracted from tutorial-demo.tsx and
-// parameterized by which key events drive it (dictation vs remix hotkey).
+// onboarding's draft step. Extracted from tutorial-demo.tsx.
 // ---------------------------------------------------------------------------
 
 export type CoachPhase = "idle" | "pressed" | "result";
@@ -16,10 +15,10 @@ const RESULT_HOLD_MS = 2400;
  * amplitude lives in a ref (the pill broadcasts it at 60Hz) and is read by
  * Wave inside its RAF loop, so no re-render per frame.
  */
-export function useCoachPress(
-  source: "dictation" | "remix",
-  handlers?: { onDown?: () => void; onUp?: () => void },
-): { phase: CoachPhase; getLiveLevel: () => number | null } {
+export function useCoachPress(handlers?: {
+  onDown?: () => void;
+  onUp?: () => void;
+}): { phase: CoachPhase; getLiveLevel: () => number | null } {
   const [phase, setPhase] = useState<CoachPhase>("idle");
   const audioLevelRef = useRef(0);
   const livePressRef = useRef(false);
@@ -30,10 +29,8 @@ export function useCoachPress(
   onUpRef.current = handlers?.onUp;
 
   useEffect(() => {
-    const subscribeDown =
-      source === "remix" ? window.api?.onRemixDown : window.api?.onHotkeyDown;
-    const subscribeUp =
-      source === "remix" ? window.api?.onRemixUp : window.api?.onHotkeyUp;
+    const subscribeDown = window.api?.onHotkeyDown;
+    const subscribeUp = window.api?.onHotkeyUp;
     const removeDown = subscribeDown?.(() => {
       livePressRef.current = true;
       audioLevelRef.current = 0;
@@ -58,7 +55,8 @@ export function useCoachPress(
       removeUp?.();
       if (timeoutRef.current !== null) window.clearTimeout(timeoutRef.current);
     };
-  }, [source]);
+    // biome-ignore lint/correctness/useExhaustiveDependencies: subscribe once
+  }, []);
 
   useEffect(() => {
     const remove = window.api?.onAudioLevel((level: number) => {

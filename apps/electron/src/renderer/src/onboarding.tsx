@@ -31,7 +31,6 @@ import { RevealToggle } from "@renderer/components/ui/reveal-toggle";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { VoiceRow } from "@renderer/components/voice-row";
 import {
-  acceleratorsEqual,
   comboDisplayKeys,
   formatAcceleratorKeys,
   keyDisplayLabel,
@@ -77,19 +76,13 @@ import { Trans, useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 import type { CloudUser } from "../../shared/cloud-user";
 import { getDefaultHotkey } from "../../shared/hotkey-defaults";
-import { getDefaultRemixHotkey } from "../../shared/remix";
 import { SETTINGS_KEYS } from "../../shared/settings-keys";
-import type { ConfiguredModel } from "./pages/models/types";
 
-type Step = "permissions" | "cloud" | "language" | "draft" | "remix";
+type Step = "permissions" | "cloud" | "language" | "draft";
 
 const DEFAULT_HOTKEY =
   (typeof window !== "undefined" && window.api?.defaultHotkey) ||
   getDefaultHotkey();
-
-const DEFAULT_REMIX_HOTKEY =
-  (typeof window !== "undefined" && window.api?.defaultRemixHotkey) ||
-  getDefaultRemixHotkey();
 
 // Linux system-setup state reported by the main process (input-group access
 // for the hotkey listener, xdotool/wtype for the paste fallback).
@@ -172,13 +165,11 @@ export default function OnboardingPage(): React.JSX.Element {
   });
   const [showKey, setShowKey] = useState(false);
 
-  // Hotkey recorder state (draft step); the remix hotkey lives here too so
-  // each step can refuse a combo already taken by the other.
+  // Hotkey recorder state (draft step).
   const [hotkey, setHotkey] = useState(DEFAULT_HOTKEY);
-  const [remixHotkey, setRemixHotkey] = useState(DEFAULT_REMIX_HOTKEY);
 
-  // The practice email body, lifted so it survives the draft→remix step
-  // transition (and Back).
+  // The practice email body, lifted so it survives a step transition (and
+  // Back).
   const [draftBody, setDraftBody] = useState("");
   const draftDictated = useRef(false);
   const onDraftDictated = useCallback(() => {
@@ -195,20 +186,6 @@ export default function OnboardingPage(): React.JSX.Element {
         param: { key: SETTINGS_KEYS.hotkey },
         json: { value: accelerator },
       })
-      .catch(() => {});
-  }, []);
-
-  // Like Settings: main re-reads the remix accelerator from settings, so the
-  // listener reload has to wait for the write to land.
-  const handleRemixHotkeyRecorded = useCallback((accelerator: string) => {
-    setRemixHotkey(accelerator);
-    capture("onboarding_remix_hotkey_changed", { hotkey: accelerator });
-    getClient()
-      .api.settings[":key"].$put({
-        param: { key: SETTINGS_KEYS.remixHotkey },
-        json: { value: accelerator },
-      })
-      .then(() => window.api?.reloadRemixHotkey())
       .catch(() => {});
   }, []);
 
@@ -235,8 +212,6 @@ export default function OnboardingPage(): React.JSX.Element {
   useEffect(() => {
     const value = settingsData?.[SETTINGS_KEYS.hotkey];
     if (value) setHotkey(value);
-    const remixValue = settingsData?.[SETTINGS_KEYS.remixHotkey];
-    if (remixValue) setRemixHotkey(remixValue);
   }, [settingsData]);
 
   // Analytics: entry + per-step views (drives the drop-off funnel).
@@ -827,7 +802,6 @@ export default function OnboardingPage(): React.JSX.Element {
           {step === "draft" && (
             <DraftStep
               hotkey={hotkey}
-              remixHotkey={remixHotkey}
               onHotkeyRecorded={handleHotkeyRecorded}
               modelReady={chosenReady}
               localModel={showLocalSetupPanel ? localSetupModel : undefined}
@@ -849,19 +823,7 @@ export default function OnboardingPage(): React.JSX.Element {
                 capture("onboarding_tutorial_back_clicked");
                 setStep("language");
               }}
-              onContinue={() => setStep("remix")}
-            />
-          )}
-
-          {step === "remix" && (
-            <RemixStep
-              body={draftBody}
-              onBodyChange={setDraftBody}
-              remixHotkey={remixHotkey}
-              dictationHotkey={hotkey}
-              onRemixHotkeyRecorded={handleRemixHotkeyRecorded}
-              onBack={() => setStep("draft")}
-              onFinish={finishSetup}
+              onContinue={finishSetup}
             />
           )}
         </div>
@@ -1644,22 +1606,14 @@ function StepHeading({ title }: { title: string }): React.JSX.Element {
 }
 
 // ---------------------------------------------------------------------------
-// Hotkey rebind — a single minimal control, shared by the draft (dictation
-// hotkey) and remix (remix hotkey) steps.
+// Hotkey rebind — a single minimal control for the draft step.
 // ---------------------------------------------------------------------------
 function HotkeyRebindControl({
   hotkey,
-  target,
-  conflictHotkey,
-  conflictNotice,
   onRecorded,
   onStartRecording,
 }: {
   hotkey: string;
-  target: "dictation" | "remix";
-  /** The other feature's hotkey — recording it here is refused. */
-  conflictHotkey?: string;
-  conflictNotice?: string;
   onRecorded: (accelerator: string) => void;
   onStartRecording?: () => void;
 }): React.JSX.Element {
@@ -1670,15 +1624,9 @@ function HotkeyRebindControl({
     capturedCombo,
     canSaveRecording,
     needsModifierOrMouseButton,
-    blockedNotice,
     startRecording,
     cancelRecording,
-  } = useHotkeyRecorder(onRecorded, {
-    target,
-    isBlocked: conflictHotkey
-      ? (accel) => acceleratorsEqual(accel, conflictHotkey)
-      : undefined,
-  });
+  } = useHotkeyRecorder(onRecorded);
 
   const liveKeys = liveModifiers.map(keyDisplayLabel);
   const draftKeys = capturedCombo ? comboDisplayKeys(capturedCombo) : liveKeys;
@@ -1706,11 +1654,6 @@ function HotkeyRebindControl({
               {t("common.change")}
             </span>
           </Button>
-          {blockedNotice && conflictNotice && (
-            <div className="bg-popover text-popover-foreground border-border shadow-soft absolute top-[calc(100%+6px)] left-0 z-20 whitespace-nowrap rounded-md border px-2.5 py-1.5 text-xs">
-              {conflictNotice}
-            </div>
-          )}
         </div>
       ) : (
         <div className="border-primary bg-accent inline-flex items-center gap-3 rounded-[10px] border px-3.5 py-2.5">
@@ -1741,7 +1684,6 @@ function HotkeyRebindControl({
 // ---------------------------------------------------------------------------
 function DraftStep({
   hotkey,
-  remixHotkey,
   onHotkeyRecorded,
   modelReady,
   localModel,
@@ -1757,7 +1699,6 @@ function DraftStep({
   onContinue,
 }: {
   hotkey: string;
-  remixHotkey: string;
   onHotkeyRecorded: (accelerator: string) => void;
   modelReady: boolean;
   localModel: VoiceItem | undefined;
@@ -1775,7 +1716,7 @@ function DraftStep({
   const { t } = useTranslation();
   const onDictationRef = useRef(onDictation);
   onDictationRef.current = onDictation;
-  const { phase, getLiveLevel } = useCoachPress("dictation", {
+  const { phase, getLiveLevel } = useCoachPress({
     onDown: () => {
       if (modelReady) onDictationRef.current();
     },
@@ -1837,9 +1778,6 @@ function DraftStep({
 
       <HotkeyRebindControl
         hotkey={hotkey}
-        target="dictation"
-        conflictHotkey={remixHotkey}
-        conflictNotice={t("settings.recording.conflict")}
         onRecorded={onHotkeyRecorded}
         onStartRecording={() => capture("onboarding_hotkey_change_started")}
       />
@@ -1871,330 +1809,11 @@ function DraftStep({
               onClick={onContinue}
               disabled={!canContinue || !body.trim()}
             >
-              {t("common.continue")}
+              {t("onboarding.tutorial.finish")}
               <ArrowRight data-icon="inline-end" />
             </Button>
           </div>
         </div>
-      </div>
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Step 5 — Remix the draft. Interactive when an LLM default exists: the real
-// Remix pipeline runs against our own window via main's practice-target mode.
-// Otherwise a scripted preview of a remix pass.
-// ---------------------------------------------------------------------------
-const REMIX_IN_FLIGHT_GRACE_MS = 30_000;
-
-function RemixStep({
-  body,
-  onBodyChange,
-  remixHotkey,
-  dictationHotkey,
-  onRemixHotkeyRecorded,
-  onBack,
-  onFinish,
-}: {
-  body: string;
-  onBodyChange: (text: string) => void;
-  remixHotkey: string;
-  dictationHotkey: string;
-  onRemixHotkeyRecorded: (accelerator: string) => void;
-  onBack: () => void;
-  onFinish: () => void;
-}): React.JSX.Element {
-  const { t } = useTranslation();
-  const { user: cloudUser } = useCloudAuth();
-  const { isFetched: settingsFetched } = useQuery(settingsQueryOptions());
-  const configuredQuery = useQuery({
-    queryKey: queryKeys.models.configured,
-    queryFn: async () => {
-      const res = await getClient().api.models.configured.$get();
-      if (!res.ok) throw new Error("Failed to load configured models");
-      return (await res.json()) as ConfiguredModel[];
-    },
-  });
-
-  // The agent only hears what the user says, so the suggested instruction
-  // must carry a concrete name: the signed-in user's first name, or a stand-in.
-  const signoffName =
-    cloudUser?.name?.trim().split(/\s+/)[0] ||
-    t("onboarding.remix.fallbackName");
-
-  const llmDefault = (configuredQuery.data ?? []).find(
-    (m) => m.type === "llm" && m.is_default === 1,
-  );
-  const ready = settingsFetched && configuredQuery.isFetched;
-  const interactive = ready && !!llmDefault && !window.api?.isE2E;
-  // Server tools (web/image search) exist only behind the cloud proxy; the
-  // BYOK loop declares client tools only.
-  const searchCapable = llmDefault?.provider === FREESTYLE_CLOUD_PROVIDER_ID;
-
-  const [remixed, setRemixed] = useState(false);
-  const [extraDone, setExtraDone] = useState(false);
-  const [working, setWorking] = useState(false);
-  const [deliveredCount, setDeliveredCount] = useState(0);
-  const remixedRef = useRef(false);
-  const extraDoneRef = useRef(false);
-  const triedRef = useRef(false);
-  const extraTriedRef = useRef(false);
-  const chipShownRef = useRef(false);
-  const chipVisibleRef = useRef(false);
-  const viewedRef = useRef(false);
-  const inFlightUntilRef = useRef(0);
-  const lastDeliveredAtRef = useRef(0);
-  const workingTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    if (!ready || viewedRef.current) return;
-    viewedRef.current = true;
-    capture("onboarding_remix_step_viewed", { interactive });
-  }, [ready, interactive]);
-
-  // The one gate this feature opens: while this step is interactive, main
-  // treats our own window as a legal Remix target. Unmount is the primary
-  // off-switch; main clears it defensively too.
-  useEffect(() => {
-    if (!interactive) return;
-    window.api?.setRemixPracticeTarget(true);
-    return () => window.api?.setRemixPracticeTarget(false);
-  }, [interactive]);
-
-  const handleDelivered = useCallback(() => {
-    // One paste can signal twice (IPC + the body-change fallback) — dedupe.
-    const now = Date.now();
-    if (now - lastDeliveredAtRef.current < 1500) return;
-    lastDeliveredAtRef.current = now;
-    inFlightUntilRef.current = 0;
-    setDeliveredCount((count) => count + 1);
-    setWorking(false);
-    if (workingTimerRef.current !== null) {
-      window.clearTimeout(workingTimerRef.current);
-      workingTimerRef.current = null;
-    }
-    if (!remixedRef.current) {
-      remixedRef.current = true;
-      setRemixed(true);
-      capture("onboarding_remix_completed");
-      return;
-    }
-    // A late second paste from beat one must not count as the third beat —
-    // require a session started while the chip was showing.
-    if (
-      chipVisibleRef.current &&
-      extraTriedRef.current &&
-      !extraDoneRef.current
-    ) {
-      extraDoneRef.current = true;
-      setExtraDone(true);
-      capture("onboarding_remix_extra_completed");
-    }
-  }, []);
-  const handleDeliveredRef = useRef(handleDelivered);
-  handleDeliveredRef.current = handleDelivered;
-
-  useEffect(() => {
-    if (!interactive) return;
-    return window.api?.onRemixPracticeDelivered(() =>
-      handleDeliveredRef.current(),
-    );
-  }, [interactive]);
-
-  const { phase, getLiveLevel } = useCoachPress("remix", {
-    onDown: () => {
-      inFlightUntilRef.current = Number.MAX_SAFE_INTEGER;
-      if (!triedRef.current) {
-        triedRef.current = true;
-        capture("onboarding_remix_tried");
-      }
-      if (chipVisibleRef.current && !extraTriedRef.current) {
-        extraTriedRef.current = true;
-        capture("onboarding_remix_extra_tried");
-      }
-    },
-    onUp: () => {
-      inFlightUntilRef.current = Date.now() + REMIX_IN_FLIGHT_GRACE_MS;
-      setWorking(true);
-      if (workingTimerRef.current !== null) {
-        window.clearTimeout(workingTimerRef.current);
-      }
-      workingTimerRef.current = window.setTimeout(() => {
-        setWorking(false);
-      }, REMIX_IN_FLIGHT_GRACE_MS);
-    },
-  });
-
-  // Belt-and-braces success detection: a body change while a remix session is
-  // in flight counts as delivery even if a future path bypasses the two paste
-  // handlers.
-  useEffect(() => {
-    if (!interactive || !body.trim()) return;
-    if (Date.now() <= inFlightUntilRef.current) handleDeliveredRef.current();
-  }, [body, interactive]);
-
-  const chipVisible = interactive && remixed && searchCapable;
-  useEffect(() => {
-    chipVisibleRef.current = chipVisible;
-    if (chipVisible && !chipShownRef.current) {
-      chipShownRef.current = true;
-      capture("onboarding_remix_extra_shown");
-    }
-  }, [chipVisible]);
-
-  const handleFinish = useCallback(() => {
-    if (!remixedRef.current) capture("onboarding_remix_skipped");
-    onFinish();
-  }, [onFinish]);
-
-  // Scripted fallback: an automated remix pass over the user's actual text.
-  const [scriptPhase, setScriptPhase] = useState<"idle" | "pressed" | "result">(
-    "idle",
-  );
-  const scripted = ready && !interactive;
-  useEffect(() => {
-    if (!scripted) return;
-    const steps: ReadonlyArray<
-      readonly ["idle" | "pressed" | "result", number]
-    > = [
-      ["idle", 2000],
-      ["pressed", 3200],
-      ["result", 3600],
-    ];
-    let index = 0;
-    let timeout = 0;
-    const tick = (): void => {
-      const [name, dur] = steps[index % steps.length];
-      setScriptPhase(name);
-      index += 1;
-      timeout = window.setTimeout(tick, dur);
-    };
-    tick();
-    return () => window.clearTimeout(timeout);
-  }, [scripted]);
-
-  const scriptedBase = body.trim() || t("onboarding.remix.sampleDraft");
-  const scriptedBody = scripted
-    ? scriptPhase === "result"
-      ? `${scriptedBase}\n\n${t("onboarding.remix.sampleSignoff", {
-          name: signoffName,
-        })}`
-      : scriptedBase
-    : null;
-
-  const statusLabel =
-    phase === "pressed"
-      ? t("onboarding.remix.statusListening")
-      : working
-        ? t("onboarding.remix.statusWorking")
-        : remixed
-          ? t("onboarding.remix.statusRemixed")
-          : t("onboarding.remix.statusReady");
-
-  const keys = formatAcceleratorKeys(remixHotkey);
-
-  return (
-    <div className="w-full max-w-[1100px]">
-      <div className="grid items-center gap-10 lg:grid-cols-[minmax(0,1fr)_minmax(0,560px)]">
-        <div>
-          <StepHeading title={t("onboarding.remix.title")} />
-
-          {!ready ? (
-            <div className="flex justify-start">
-              <Loader2 className="text-muted-foreground h-4 w-4 animate-spin" />
-            </div>
-          ) : interactive ? (
-            <CoachStrip
-              keys={keys}
-              phase={phase}
-              lead={
-                !remixed ? (
-                  t("onboarding.remix.highlightNote")
-                ) : chipVisible ? (
-                  extraDone ? (
-                    <span className="text-accent-foreground">
-                      {t("onboarding.remix.extraDone")}
-                    </span>
-                  ) : (
-                    t("onboarding.remix.extraLead")
-                  )
-                ) : (
-                  t("onboarding.remix.doneNote")
-                )
-              }
-              instructionPrefix={t("onboarding.remix.instructionPrefix")}
-              instructionSuffix={t("onboarding.remix.instructionSuffix")}
-              sayText={
-                chipVisible
-                  ? t("onboarding.remix.extraSay")
-                  : t("onboarding.remix.sayText", { name: signoffName })
-              }
-              statusLabel={statusLabel}
-              statusEmphasis={phase === "pressed" || working || remixed}
-              getLiveLevel={getLiveLevel}
-            >
-              {chipVisible && !extraDone && (
-                <p className="text-muted-foreground/80 text-[13px] leading-relaxed">
-                  {t("onboarding.remix.extraCaption")}
-                </p>
-              )}
-            </CoachStrip>
-          ) : (
-            <CoachStrip
-              keys={keys}
-              phase={scriptPhase}
-              instructionPrefix={t("onboarding.remix.instructionPrefix")}
-              instructionSuffix={t("onboarding.remix.instructionSuffix")}
-              sayText={t("onboarding.remix.sayText", { name: signoffName })}
-              statusLabel={
-                scriptPhase === "pressed"
-                  ? t("onboarding.remix.statusListening")
-                  : scriptPhase === "result"
-                    ? t("onboarding.remix.statusRemixed")
-                    : t("onboarding.remix.statusReady")
-              }
-              statusEmphasis={scriptPhase !== "idle"}
-              getLiveLevel={() => null}
-            >
-              <p className="text-muted-foreground text-[14px] leading-relaxed">
-                {t("onboarding.remix.fallbackNote")}
-              </p>
-            </CoachStrip>
-          )}
-        </div>
-
-        <div className="flex justify-center lg:justify-end">
-          <EmailDraft
-            body={body}
-            onBodyChange={onBodyChange}
-            stage="remix"
-            scriptedBody={scriptedBody}
-            highlightBody={interactive}
-            highlightSignal={deliveredCount}
-          />
-        </div>
-      </div>
-
-      <HotkeyRebindControl
-        hotkey={remixHotkey}
-        target="remix"
-        conflictHotkey={dictationHotkey}
-        conflictNotice={t("settings.remix.conflict")}
-        onRecorded={onRemixHotkeyRecorded}
-        onStartRecording={() =>
-          capture("onboarding_remix_hotkey_change_started")
-        }
-      />
-
-      <div className="mt-7 flex items-center justify-between">
-        <Button variant="outline" onClick={onBack}>
-          {t("common.back")}
-        </Button>
-        <Button variant="ink" onClick={handleFinish}>
-          {t("onboarding.tutorial.finish")}
-          <ArrowRight data-icon="inline-end" />
-        </Button>
       </div>
     </div>
   );

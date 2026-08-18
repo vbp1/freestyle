@@ -347,17 +347,9 @@ interface UseHotkeyRecorderReturn {
 
 export interface UseHotkeyRecorderOptions {
   /**
-   * Which hotkey is being recorded. Both use the same native recorder, but
-   * only "dictation" hands the captured accelerator back to
-   * `stopHotkeyRecording`, which is what re-registers the dictation listener.
-   * The remix listener is re-registered from its own setting instead, so
-   * recording one must not overwrite the other.
-   */
-  target?: "dictation" | "remix";
-  /**
-   * Rejects a completed combo (e.g. it's already the other feature's hotkey).
-   * A blocked combo is not handed to `onRecord`; the previously registered
-   * hotkey stays in place and `blockedNotice` flashes.
+   * Rejects a completed combo. A blocked combo is not handed to `onRecord`;
+   * the previously registered hotkey stays in place and `blockedNotice`
+   * flashes.
    */
   isBlocked?: (accelerator: string) => boolean;
 }
@@ -366,9 +358,6 @@ export function useHotkeyRecorder(
   onRecord: (accelerator: string) => void,
   options: UseHotkeyRecorderOptions = {},
 ): UseHotkeyRecorderReturn {
-  const target = options.target ?? "dictation";
-  const targetRef = useRef(target);
-  targetRef.current = target;
   const isBlockedRef = useRef(options.isBlocked);
   isBlockedRef.current = options.isBlocked;
   const [state, setState] = useState<RecorderState>("idle");
@@ -485,12 +474,7 @@ export function useHotkeyRecorder(
       onRecordRef.current(accel);
     }
     // Re-register the global listener with the new accelerator (single IPC).
-    // The remix key only stops the recorder here: main re-reads that one
-    // from settings, so re-registering is `onRecord`'s job — it is the only
-    // caller that knows when the write has actually landed.
-    window.api?.stopHotkeyRecording(
-      targetRef.current === "remix" ? undefined : accel,
-    );
+    window.api?.stopHotkeyRecording(accel);
     recordingActiveRef.current = false;
     setState("idle");
     draftComboRef.current = EMPTY_COMBO;

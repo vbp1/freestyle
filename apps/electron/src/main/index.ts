@@ -58,10 +58,7 @@ import {
   stopWhisperServer,
 } from "@freestyle-voice/server";
 import { createAppLogger, enableFileLogging } from "@freestyle-voice/utils";
-import {
-  REMIX_CLIPBOARD_LIMIT,
-  serverUrlSchema,
-} from "@freestyle-voice/validations";
+import { serverUrlSchema } from "@freestyle-voice/validations";
 import {
   app,
   BrowserWindow,
@@ -88,10 +85,6 @@ import { isActiveAudioPlaybackMode } from "../shared/audio-playback";
 import { getDefaultHotkey } from "../shared/hotkey-defaults";
 import type { OpenAppCandidate } from "../shared/open-apps";
 import { normalizePillCancelMode } from "../shared/pill-cancel";
-import {
-  getDefaultRemixHotkey,
-  REMIX_CLIPBOARD_PREVIEW_LIMIT,
-} from "../shared/remix";
 import { bearerAuthHeaders } from "../shared/server-auth";
 import { SETTINGS_KEYS } from "../shared/settings-keys";
 import { AudioPlaybackController } from "./audio-control/controller";
@@ -102,11 +95,8 @@ import { NativeKeyListener } from "./key-listener";
 import * as linuxAutostart from "./linux-autostart";
 import { checkLinuxSetup } from "./linux-setup";
 import { MicListener } from "./mic-listener";
-import { getNativeBinaryPath } from "./native-binary";
 import {
-  copySelectionFromFocusedApp,
   isWaylandSession,
-  pasteClipboardIntoFocusedApp,
   pasteIntoFocusedApp,
   startLinuxPasteHelper,
   stopLinuxPasteHelper,
@@ -125,7 +115,6 @@ import {
   relayEvent,
 } from "./plugins/index";
 import { initPluginUiHost, invalidatePluginViews } from "./plugins/ui-host";
-import { isRemixTargetAllowed } from "./remix-target";
 
 // Test isolation: E2E/probe runs in the unpackaged dev binary would otherwise
 // share the real "Electron" userData (settings.json included) with a running
@@ -216,21 +205,6 @@ const APP_HEIGHT = 60;
  */
 const PILL_CARD_WIDTH = 340;
 const PILL_CARD_HEIGHT = 144;
-/** Held for the whole remix session so mid-morph setBounds doesn't blink. */
-const PILL_CHAT_WIDTH = 440;
-const PILL_CHAT_HEIGHT = 600;
-
-type PillExpansion = "card" | "remix-chat";
-
-function pillExpansionSize(expansion: PillExpansion): {
-  width: number;
-  height: number;
-} {
-  if (expansion === "remix-chat") {
-    return { width: PILL_CHAT_WIDTH, height: PILL_CHAT_HEIGHT };
-  }
-  return { width: PILL_CARD_WIDTH, height: PILL_CARD_HEIGHT };
-}
 
 // Hot-rect: click-through except the reported surface; poll flips interactivity.
 
@@ -398,16 +372,6 @@ let currentHotkeyAccel: string | null = null;
 let hotkeyActivationMode: "hold" | "toggle" = "hold";
 let micListener: MicListener | null = null;
 let hotkeyRecorder: HotkeyRecorder | null = null;
-/** Own listener process — native binaries only take one accelerator each. */
-let remixKeyListener: NativeKeyListener | null = null;
-let remixPressed = false;
-/** User-configured accel (may differ from what's listening while parked/off). */
-let remixHotkeyPreference: string | undefined;
-let currentRemixAccel: string | null = null;
-/** False until server settings are read once (don't spawn on defaults). */
-let remixInitialized = false;
-/** Onboarding practice: allow Remix to target Freestyle's own window. */
-let remixPracticeTarget = false;
 const audioPlaybackController = new AudioPlaybackController();
 
 function stopHotkeyRecorderProcess(): void {
@@ -456,13 +420,6 @@ function getPillURL(): string {
   return "app://renderer/pill.html";
 }
 
-function getRemixBarURL(): string {
-  if (is.dev && process.env.ELECTRON_RENDERER_URL) {
-    return `${process.env.ELECTRON_RENDERER_URL}/bar.html`;
-  }
-  return "app://renderer/bar.html";
-}
-
 function getDashboardURL(path = "/"): string {
   if (is.dev && process.env.ELECTRON_RENDERER_URL) {
     return `${process.env.ELECTRON_RENDERER_URL}${path}`;
@@ -499,7 +456,6 @@ function markProgrammaticTarget(x: number, y: number): void {
  */
 let pillExpandOffset = { dx: 0, dy: 0 };
 /** Which expanded size `pillExpandOffset` was computed for. */
-let pillExpansion: PillExpansion = "card";
 
 function setProgrammaticPosition(
   win: BrowserWindow,
@@ -534,21 +490,21 @@ function getPillAnchor(): { side: "center" | "right"; edge: "top" | "bottom" } {
  * edge fixed on screen. The renderer drives this: it asks for the room a beat
  * before it animates the card in, and gives it back once the card is gone.
  */
-function setPillExpanded(
-  expanded: boolean,
-  expansion: PillExpansion = "card",
-): void {
+function setPillExpanded(expanded: boolean): void {
   const win = mainWindow;
   if (!win || win.isDestroyed()) return;
   const isExpanded = pillExpandOffset.dx !== 0 || pillExpandOffset.dy !== 0;
   // No-op if already collapsed/same size; re-run on size change to keep anchor.
   if (expanded === isExpanded && !expanded) return;
-  if (expanded && isExpanded && expansion === pillExpansion) {
-    const size = pillExpansionSize(expansion);
+  if (expanded && isExpanded) {
     const bounds = win.getBounds();
-    if (bounds.width === size.width && bounds.height === size.height) return;
+    if (
+      bounds.width === PILL_CARD_WIDTH &&
+      bounds.height === PILL_CARD_HEIGHT
+    ) {
+      return;
+    }
   }
-  if (expanded) pillExpansion = expansion;
 
   const previousOffset = pillExpandOffset;
   const [x, y] = win.getPosition();
@@ -556,7 +512,8 @@ function setPillExpanded(
 
   if (expanded) {
     const { side, edge } = getPillAnchor();
-    const { width, height } = pillExpansionSize(expansion);
+    const width = PILL_CARD_WIDTH;
+    const height = PILL_CARD_HEIGHT;
     pillExpandOffset = {
       dx:
         side === "right"
@@ -934,23 +891,8 @@ function createAppWindow(): void {
 
   mainWindow.loadURL(getPillURL());
 
-  // Dev: mirror remix tool-executor console into the main log; optional pill DevTools.
-  if (is.dev) {
-    // Electron has shipped this event with both positional args and a
-    // details object across versions; accept either shape.
-    mainWindow.webContents.on("console-message", (_event, level, message) => {
-      const second = level as unknown;
-      const text =
-        typeof message === "string"
-          ? message
-          : second !== null && typeof second === "object" && "message" in second
-            ? String((second as { message: unknown }).message)
-            : null;
-      if (text?.startsWith("[remix]")) hotkeyLog.info(text);
-    });
-    if (process.env.FREESTYLE_PILL_DEVTOOLS === "1") {
-      mainWindow.webContents.openDevTools({ mode: "detach" });
-    }
+  if (is.dev && process.env.FREESTYLE_PILL_DEVTOOLS === "1") {
+    mainWindow.webContents.openDevTools({ mode: "detach" });
   }
 }
 
@@ -1013,14 +955,7 @@ async function buildSettingsWindow(initialPath?: string): Promise<void> {
       stopHotkeyRecorderProcess();
       scheduleHotkeyRegistration(currentHotkeyAccel ?? undefined);
     }
-    remixPracticeTarget = false;
     settingsWindow = null;
-  });
-
-  // Backstop: a full-page navigation tears the onboarding renderer down
-  // without running its unmount cleanup.
-  settingsWindow.webContents.on("did-navigate", () => {
-    remixPracticeTarget = false;
   });
 
   settingsWindow.on("enter-full-screen", () => {
@@ -1085,8 +1020,6 @@ function showPill(): void {
   // Already waiting for a freshly-created pill to finish loading.
   if (pillReadyPromise) return;
 
-  remixBarWindow?.hide();
-
   if (!mainWindow) {
     createAppWindow();
     // createAppWindow() synchronously assigns mainWindow, but TypeScript
@@ -1118,7 +1051,6 @@ function showPill(): void {
         const { x, y } = getAppWindowPosition();
         setProgrammaticPosition(mainWindow, x, y);
         mainWindow.showInactive();
-        updateRemixBar();
         updatePillEscape();
         anchorPillToFocusedDisplay();
         resolve();
@@ -1131,7 +1063,6 @@ function showPill(): void {
     const { x, y } = getAppWindowPosition();
     setProgrammaticPosition(mainWindow, x, y);
     mainWindow.showInactive();
-    updateRemixBar();
   }
   updatePillEscape();
   anchorPillToFocusedDisplay();
@@ -1170,9 +1101,7 @@ function anchorPillToFocusedDisplay(): void {
 }
 
 function updatePillEscape(): void {
-  const chatLike = pillExpansion === "remix-chat";
-  const isExpanded = pillExpandOffset.dx !== 0 || pillExpandOffset.dy !== 0;
-  if (mainWindow?.isVisible() && !(chatLike && isExpanded)) {
+  if (mainWindow?.isVisible()) {
     if (!globalShortcut.isRegistered("Escape")) {
       globalShortcut.register("Escape", () => {
         if (mainWindow?.isVisible()) {
@@ -1558,7 +1487,6 @@ async function getOpenAppCandidates(): Promise<OpenAppCandidate[]> {
 function hidePill(): void {
   if (mainWindow?.isVisible()) {
     mainWindow.hide();
-    lastPillHideAt = Date.now();
   }
   // The next session starts as a bare capsule, so give the extra room back
   // now — the renderer's own collapse only runs when it animates a card away.
@@ -1568,14 +1496,9 @@ function hidePill(): void {
   // holding the dictation key.
   hotkeyPressed = false;
   clearHotkeyStuckWatchdog();
-  remixPressed = false;
-  clearRemixStuckWatchdog();
-  setRemixRouteKeys(false);
-  // Chat may have set focusable; clear it when hiding.
   try {
     mainWindow?.setFocusable(false);
   } catch {}
-  updateRemixBar();
   // Unregister Escape shortcut when pill is hidden
   try {
     globalShortcut.unregister("Escape");
@@ -1634,8 +1557,6 @@ async function deliverOutput(
 
 function resetOnboarding(): void {
   writeSettings({ onboardingComplete: false });
-  remixBarHeldForOnboarding = true;
-  updateRemixBar();
   showSettingsWindow("/onboarding");
 }
 
@@ -2340,15 +2261,9 @@ app.whenReady().then(async () => {
   });
 
   // IPC: the renderer needs (or no longer needs) room for the status card.
-  ipcMain.on(
-    "pill:set-expanded",
-    (_event, expanded: boolean, expansion?: unknown) => {
-      setPillExpanded(
-        expanded === true,
-        expansion === "remix-chat" ? expansion : "card",
-      );
-    },
-  );
+  ipcMain.on("pill:set-expanded", (_event, expanded: boolean) => {
+    setPillExpanded(expanded === true);
+  });
 
   // null = fully interactive; otherwise click-through outside the rect.
   ipcMain.on("pill:set-hot-rect", (_event, rect: unknown) => {
@@ -2560,19 +2475,10 @@ app.whenReady().then(async () => {
 
   ipcMain.on("onboarding:set-complete", () => {
     writeSettings({ onboardingComplete: true });
-    remixPracticeTarget = false;
-    remixBarHeldForOnboarding = false;
-    updateRemixBar();
   });
 
   // IPC: hotkey recording — global native listener + renderer DOM on macOS
   ipcMain.on("hotkey-record:start", () => {
-    // Park remix listener while recording a hotkey.
-    if (remixKeyListener) {
-      remixKeyListener.stop();
-      remixKeyListener = null;
-      remixPressed = false;
-    }
     // Pause the active hotkey listener so it doesn't fire during recording
     if (keyListener) {
       keyListener.stop();
@@ -2691,8 +2597,6 @@ app.whenReady().then(async () => {
   // Onboarding already has dedicated permission cards. Existing users instead
   // get one actionable warning once a user-facing window can be shown.
   void isOnboardingActive().then((onboardingActive) => {
-    remixBarHeldForOnboarding = onboardingActive;
-    updateRemixBar();
     const warning = startupPermissionWarning(
       process.platform,
       onboardingActive,
@@ -2992,8 +2896,6 @@ app.whenReady().then(async () => {
       ? normalizeAccelerator(configured)
       : DEFAULT_HOTKEY;
     if (accel !== currentHotkeyAccel) scheduleHotkeyRegistration(configured);
-    // Wait for server settings — don't spawn a listener just to tear it down.
-    applyRemixSettings(settings);
   });
 
   // Start microphone activity monitoring
@@ -3029,852 +2931,9 @@ app.whenReady().then(async () => {
     clearHotkeyStuckWatchdog();
     scheduleHotkeyRegistration(currentHotkeyAccel ?? undefined);
   });
-
-  // Remix: the settings UI writes the setting, then tells us to re-read it.
-  ipcMain.on("remix-hotkey:reload", () => {
-    void getServerSettings().then((settings) => {
-      if (!settings) return;
-      applyRemixSettings(settings);
-    });
-  });
-
-  // Paste over selection — not deliverOutput (no trailing space / plugin pipeline).
-  ipcMain.handle("remix:paste", async (_event, text: string) => {
-    if (typeof text !== "string" || !text.trim()) return false;
-    if (await isSecureInputActive()) {
-      notifyPasteFailed();
-      hotkeyLog.warn("Remix paste refused: secure input is active.");
-      return false;
-    }
-    try {
-      await pasteIntoFocusedApp(
-        text,
-        async () => {
-          hidePill();
-          await wait(0);
-        },
-        { trailingSpace: false },
-      );
-      return true;
-    } catch (err) {
-      notifyPasteFailed();
-      hotkeyLog.error(`Remix paste failed: ${err}`);
-      return false;
-    }
-  });
-
-  // Remix primitives — focus the document before injecting keystrokes.
-
-  ipcMain.handle("remix:get-context", async () => {
-    if (await isSecureInputActive()) {
-      return { ok: false, reason: "secure-input" };
-    }
-    const pill = mainWindow;
-    if (pill && !pill.isDestroyed() && pill.isFocused()) {
-      pill.blur();
-      await wait(140);
-    }
-    const front = await getFrontmostContext();
-    const ours = getFreestyleAppExclusions();
-    if (!isRemixTargetAllowed(front.appName, ours, remixPracticeTarget)) {
-      return { ok: false, reason: "document-not-in-front" };
-    }
-    remixAnchor = { ...front, capturedAt: Date.now() };
-    const [selection, caps] = await Promise.all([
-      copySelectionFromFocusedApp().catch(() => null),
-      runMacAxCaps(),
-    ]);
-    hotkeyLog.info(
-      `remix get-context: "${front.appName}"${selection ? ` · ${selection.length} chars selected` : " · no selection"} · precise=${caps?.settable ?? false}`,
-    );
-    const preview = clipboardPreviewFields();
-    return {
-      ok: true,
-      appName: front.appName,
-      windowTitle: front.windowTitle,
-      url: front.url,
-      selection,
-      preciseSelection: caps?.settable ?? false,
-      docLength: caps && caps.length >= 0 ? caps.length : null,
-      clipboardPreview: preview.clipboard,
-      clipboardLength: preview.clipboardLength,
-    };
-  });
-
-  // AX read keeps the highlight; canvas editors return unsupported.
-  ipcMain.handle("remix:read-document", async () => {
-    if (!(await focusAnchorForInjection())) {
-      return { ok: false, reason: "document-not-in-front" };
-    }
-    const ax = await runMacAxRead();
-    if (!ax?.text) return { ok: false, reason: "unsupported" };
-    hotkeyLog.info(
-      `remix read-document: ${ax.text.length} chars via accessibility`,
-    );
-    return {
-      ok: true,
-      text: ax.text.slice(0, 60_000),
-      truncated: ax.text.length > 60_000,
-      selStart: ax.selStart,
-      selLen: ax.selLen,
-    };
-  });
-
-  ipcMain.handle("remix:select-all", async () => {
-    if (!(await focusAnchorForInjection())) {
-      return { ok: false, reason: "document-not-in-front" };
-    }
-    if (!(await sendSelectAllToFocusedApp())) {
-      return { ok: false, reason: "inject-failed" };
-    }
-    return { ok: true };
-  });
-
-  ipcMain.handle("remix:collapse-selection", async () => {
-    if (!(await focusAnchorForInjection())) {
-      return { ok: false, reason: "document-not-in-front" };
-    }
-    if (
-      !(await runMacAxKey(124)) &&
-      !(await runKeystrokeScript(["key code 124"]))
-    ) {
-      return { ok: false, reason: "inject-failed" };
-    }
-    return { ok: true };
-  });
-
-  ipcMain.handle("remix:copy", async () => {
-    if (!(await focusAnchorForInjection())) {
-      return { ok: false, reason: "document-not-in-front" };
-    }
-    // Whole-document copy after select_all can be slow in rich editors.
-    const text = await copySelectionFromFocusedApp({
-      timeoutsMs: [600, 2_000],
-    }).catch(() => null);
-    if (text === null) return { ok: false, reason: "nothing-copied" };
-    return {
-      ok: true,
-      text: text.slice(0, 60_000),
-      truncated: text.length > 60_000,
-    };
-  });
-
-  ipcMain.handle("remix:set-clipboard", (_event, text: unknown) => {
-    if (
-      typeof text !== "string" ||
-      !text ||
-      text.length > REMIX_CLIPBOARD_LIMIT
-    ) {
-      return { ok: false, reason: "bad-text" };
-    }
-    clipboard.writeText(text);
-    hotkeyLog.info(`remix set-clipboard: ${text.length} chars`);
-    return { ok: true };
-  });
-
-  ipcMain.handle("remix:set-clipboard-image", async (_event, url: unknown) => {
-    if (typeof url !== "string" || !url)
-      return { ok: false, reason: "bad-url" };
-    const image = await fetchRemixImage(url);
-    if (!image) return { ok: false, reason: "fetch-failed" };
-    clipboard.writeImage(image);
-    return { ok: true };
-  });
-
-  ipcMain.handle("remix:paste-clipboard", async () => {
-    if (!(await focusAnchorForInjection())) {
-      return { ok: false, reason: "document-not-in-front" };
-    }
-    // Log length only — distinguishes empty clipboard from inject failure.
-    hotkeyLog.info(
-      `remix paste: injecting (clipboard: ${clipboard.readText().length} chars)`,
-    );
-    try {
-      await pasteClipboardIntoFocusedApp();
-      if (remixPracticeTarget) {
-        settingsWindow?.webContents.send("remix:practice-delivered");
-      }
-      return { ok: true };
-    } catch (err) {
-      hotkeyLog.error(`Remix paste failed: ${err}`);
-      return { ok: false, reason: "paste-failed" };
-    }
-  });
-
-  ipcMain.handle(
-    "remix:select-text",
-    async (_event, text: unknown, occurrence: unknown) => {
-      if (typeof text !== "string" || !text.trim() || text.length > 20_000) {
-        return { ok: false, reason: "failed" };
-      }
-      const wanted =
-        typeof occurrence === "number" &&
-        Number.isInteger(occurrence) &&
-        occurrence >= 1
-          ? occurrence
-          : null;
-      if (!(await focusAnchorForInjection())) {
-        return { ok: false, reason: "document-not-in-front" };
-      }
-      const ax = await runMacAxRead();
-      if (!ax?.text || !ax.settable) {
-        return { ok: false, reason: "unsupported" };
-      }
-      // Ambiguous matches error unless occurrence is named — wrong twin corrupts text.
-      const positions: number[] = [];
-      for (
-        let at = ax.text.indexOf(text);
-        at >= 0 && positions.length <= 50;
-        at = ax.text.indexOf(text, at + 1)
-      ) {
-        positions.push(at);
-      }
-      if (positions.length === 0) return { ok: false, reason: "not-found" };
-      if (wanted === null && positions.length > 1) {
-        return { ok: false, reason: "ambiguous", matches: positions.length };
-      }
-      const index = positions[(wanted ?? 1) - 1];
-      if (index === undefined) {
-        return { ok: false, reason: "not-found", matches: positions.length };
-      }
-      if (!(await runMacAxSelect(index, text.length))) {
-        return { ok: false, reason: "failed" };
-      }
-      if (remixAnchor) remixAnchor.capturedAt = Date.now();
-      return { ok: true };
-    },
-  );
-
-  // Undo/redo via native chord binary (non-QWERTY-safe); osascript fallback.
-  ipcMain.handle("remix:undo", async () => {
-    if (!(await focusAnchorForInjection())) {
-      return { ok: false, reason: "document-not-in-front" };
-    }
-    if (!(await sendChordToFocusedApp("z", false))) {
-      return { ok: false, reason: "inject-failed" };
-    }
-    return { ok: true };
-  });
-
-  ipcMain.handle("remix:redo", async () => {
-    if (!(await focusAnchorForInjection())) {
-      return { ok: false, reason: "document-not-in-front" };
-    }
-    if (!(await sendChordToFocusedApp("z", true))) {
-      return { ok: false, reason: "inject-failed" };
-    }
-    return { ok: true };
-  });
-
-  ipcMain.handle(
-    "remix:press-key",
-    async (_event, key: unknown, times: unknown) => {
-      const code =
-        typeof key === "string" ? REMIX_PRESSABLE_KEYS[key] : undefined;
-      if (code === undefined) return { ok: false, reason: "bad-key" };
-      const count =
-        typeof times === "number" && Number.isInteger(times)
-          ? Math.min(Math.max(times, 1), 50)
-          : 1;
-      if (!(await focusAnchorForInjection())) {
-        return { ok: false, reason: "document-not-in-front" };
-      }
-      for (let i = 0; i < count; i++) {
-        if (
-          !(await runMacAxKey(code)) &&
-          !(await runKeystrokeScript([`key code ${code}`]))
-        ) {
-          return { ok: false, reason: "inject-failed", pressed: i };
-        }
-        if (count > 1) await wait(25);
-      }
-      return { ok: true };
-    },
-  );
-
-  ipcMain.handle("remix:get-clipboard", () => {
-    const text = clipboard.readText();
-    return {
-      ok: true,
-      text: text.slice(0, 60_000),
-      truncated: text.length > 60_000,
-    };
-  });
-
-  // Preset chips: replace selection, preserve clipboard.
-  ipcMain.handle("remix:paste-text", async (_event, text: unknown) => {
-    if (typeof text !== "string" || !text.trim()) {
-      return { ok: false, reason: "bad-text" };
-    }
-    if (!(await focusAnchorForInjection())) {
-      return { ok: false, reason: "document-not-in-front" };
-    }
-    try {
-      await pasteIntoFocusedApp(text, undefined, { trailingSpace: false });
-      if (remixPracticeTarget) {
-        settingsWindow?.webContents.send("remix:practice-delivered");
-      }
-      return { ok: true };
-    } catch (err) {
-      hotkeyLog.error(`Remix paste-text failed: ${err}`);
-      return { ok: false, reason: "paste-failed" };
-    }
-  });
-
-  // Re-read selection for typed follow-ups (document may have changed).
-  ipcMain.handle("remix:recapture", async () => {
-    // Pill may be key window while typing — yield before Copy or we read our own input.
-    const pill = mainWindow;
-    if (pill && !pill.isDestroyed() && pill.isFocused()) {
-      pill.blur();
-      await wait(140);
-    }
-    const front = await getFrontmostContext();
-    const ours = getFreestyleAppExclusions();
-    const inDocument = isRemixTargetAllowed(
-      front.appName,
-      ours,
-      remixPracticeTarget,
-    );
-    if (inDocument) {
-      remixAnchor = { ...front, capturedAt: Date.now() };
-      const selection = (await isSecureInputActive())
-        ? null
-        : await copySelectionFromFocusedApp().catch(() => null);
-      hotkeyLog.info(
-        `remix recapture: ${selection ? `${selection.length} chars` : "no selection"} in "${front.appName}"`,
-      );
-      return {
-        selection,
-        ...clipboardPreviewFields(),
-        ...remixAnchor,
-        stale: false,
-      };
-    }
-    hotkeyLog.info("remix recapture: document not in front; keeping anchor");
-    return {
-      selection: null,
-      appName: remixAnchor?.appName ?? null,
-      windowTitle: remixAnchor?.windowTitle ?? null,
-      url: remixAnchor?.url ?? null,
-      ...clipboardPreviewFields(),
-      capturedAt: remixAnchor?.capturedAt ?? Date.now(),
-      stale: true,
-    };
-  });
-
-  // Onboarding practice: allow targeting Freestyle's own window.
-  ipcMain.on("remix:set-practice-target", (event, active: unknown) => {
-    if (event.sender !== settingsWindow?.webContents) return;
-    remixPracticeTarget = active === true;
-    hotkeyLog.info(`remix practice target: ${remixPracticeTarget}`);
-  });
-
-  if (process.env.FREESTYLE_E2E === "1") {
-    ipcMain.handle("e2e:remix-practice-target", () => remixPracticeTarget);
-  }
-
-  // Chat card releases digit routes while open.
-  ipcMain.on("remix:set-route-keys", (_event, open: unknown) => {
-    setRemixRouteKeys(open === true);
-  });
-
-  // The persistent bar was hovered: open the Remix chat where the user is.
-  ipcMain.on("remix:bar-hover", () => {
-    handleRemixBarOpen();
-  });
-
-  // Exception to focusable:false — allow focus only while the chat card is up.
-  ipcMain.on("remix:set-chat-focus", (_event, focus: unknown) => {
-    const win = mainWindow;
-    if (!win || win.isDestroyed()) return;
-    if (focus === true) {
-      if (!win.isFocusable()) win.setFocusable(true);
-    } else {
-      if (win.isFocused()) win.blur();
-      if (win.isFocusable()) win.setFocusable(false);
-    }
-  });
 });
 
-interface FrontmostContext {
-  appName: string | null;
-  windowTitle: string | null;
-  url: string | null;
-}
-
-async function getFrontmostContext(): Promise<FrontmostContext> {
-  try {
-    let raw: string | null = null;
-    if (process.platform === "darwin") raw = await getMacFrontmostApp();
-    else if (process.platform === "win32") raw = await getWindowsFrontmostApp();
-    else if (process.platform === "linux") raw = await getLinuxFrontmostApp();
-    if (!raw) return { appName: null, windowTitle: null, url: null };
-    try {
-      const parsed = JSON.parse(raw) as {
-        app?: string;
-        windowTitle?: string;
-        title?: string;
-        url?: string;
-      };
-      return {
-        appName: parsed.app?.trim() || null,
-        windowTitle: parsed.windowTitle?.trim() || parsed.title?.trim() || null,
-        url: parsed.url?.trim() || null,
-      };
-    } catch {
-      return { appName: raw.trim() || null, windowTitle: null, url: null };
-    }
-  } catch {
-    return { appName: null, windowTitle: null, url: null };
-  }
-}
-
-/** Clipboard preview after selection capture restores what Copy borrowed. */
-function clipboardPreviewFields(): {
-  clipboard: string | null;
-  clipboardLength: number;
-} {
-  const text = clipboard.readText();
-  return {
-    clipboard: text ? text.slice(0, REMIX_CLIPBOARD_PREVIEW_LIMIT) : null,
-    clipboardLength: text.length,
-  };
-}
-
-let remixAnchor: {
-  appName: string | null;
-  windowTitle: string | null;
-  url: string | null;
-  capturedAt: number;
-} | null = null;
-
-const REMIX_ANCHOR_MAX_AGE_MS = 5 * 60 * 1000;
-
-// Remix document access: AX when available, keyboard fallback for canvas editors.
-
-interface AxReadResult {
-  text: string;
-  selStart: number;
-  selLen: number;
-  settable: boolean;
-}
-
-async function runMacAxRead(): Promise<AxReadResult | null> {
-  if (process.platform !== "darwin") return null;
-  const binary = getNativeBinaryPath("macos-ax");
-  if (!binary) return null;
-  try {
-    // A large document's JSON easily exceeds execFile's 1MB default buffer.
-    const out = await execAsync(binary, ["read"], 3000, 16 * 1024 * 1024);
-    return JSON.parse(out) as AxReadResult;
-  } catch {
-    return null;
-  }
-}
-
-async function runMacAxSelect(start: number, len: number): Promise<boolean> {
-  if (process.platform !== "darwin") return false;
-  const binary = getNativeBinaryPath("macos-ax");
-  if (!binary) return false;
-  try {
-    await execAsync(binary, ["select", String(start), String(len)], 3000);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function runMacAxCaps(): Promise<{
-  settable: boolean;
-  length: number;
-} | null> {
-  if (process.platform !== "darwin") return null;
-  const binary = getNativeBinaryPath("macos-ax");
-  if (!binary) return null;
-  try {
-    const out = await execAsync(binary, ["caps"], 3000);
-    return JSON.parse(out) as { settable: boolean; length: number };
-  } catch {
-    return null;
-  }
-}
-
-async function isSecureInputActive(): Promise<boolean> {
-  if (process.platform !== "darwin") return false;
-  const binary = getNativeBinaryPath("macos-ax");
-  if (!binary) return false;
-  try {
-    return (await execAsync(binary, ["secure"], 1000)) === "1";
-  } catch {
-    return false;
-  }
-}
-
-async function runMacAxKey(code: number): Promise<boolean> {
-  if (process.platform !== "darwin") return false;
-  const binary = getNativeBinaryPath("macos-ax");
-  if (!binary) return false;
-  try {
-    await execAsync(binary, ["key", String(code)], 3000);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** Cmd+A via CGEvent binary (same AX permission as paste); osascript fallback. */
-async function sendSelectAllToFocusedApp(): Promise<boolean> {
-  if (process.platform !== "darwin") return false;
-  const binary = getNativeBinaryPath("macos-fast-paste");
-  if (binary) {
-    try {
-      await execAsync(binary, ["a"], 3000);
-      return true;
-    } catch (err) {
-      hotkeyLog.warn(`Native select-all failed, trying osascript: ${err}`);
-    }
-  }
-  return runKeystrokeScript(['keystroke "a" using {command down}']);
-}
-
-/** Whitelist of bare keycodes press_key may inject (no modifier chords). */
-const REMIX_PRESSABLE_KEYS: Record<string, number> = {
-  enter: 36,
-  tab: 48,
-  escape: 53,
-  backspace: 51,
-  delete: 117,
-  left: 123,
-  right: 124,
-  down: 125,
-  up: 126,
-  home: 115,
-  end: 119,
-};
-
-async function sendChordToFocusedApp(
-  letter: string,
-  shift: boolean,
-): Promise<boolean> {
-  if (process.platform !== "darwin") return false;
-  const binary = getNativeBinaryPath("macos-fast-paste");
-  if (binary) {
-    try {
-      await execAsync(binary, shift ? [letter, "shift"] : [letter], 3000);
-      return true;
-    } catch (err) {
-      hotkeyLog.warn(`Native chord ${letter} failed, trying osascript: ${err}`);
-    }
-  }
-  return runKeystrokeScript([
-    `keystroke "${letter}" using {command down${shift ? ", shift down" : ""}}`,
-  ]);
-}
-
-async function runKeystrokeScript(lines: string[]): Promise<boolean> {
-  if (process.platform !== "darwin") return false;
-  const script = [
-    'tell application "System Events"',
-    ...lines,
-    "end tell",
-  ].flatMap((line) => ["-e", line]);
-  try {
-    await execAsync("osascript", script, 8000);
-    return true;
-  } catch (err) {
-    hotkeyLog.warn(`Keystroke script failed: ${err}`);
-    return false;
-  }
-}
-
-/** Yield key focus to the document before injecting; false if it can't. */
-async function focusAnchorForInjection(): Promise<boolean> {
-  const anchor = remixAnchor;
-  if (
-    !anchor?.appName ||
-    Date.now() - anchor.capturedAt > REMIX_ANCHOR_MAX_AGE_MS
-  ) {
-    return false;
-  }
-  if (await isSecureInputActive()) {
-    hotkeyLog.warn("Remix injection refused: secure input is active.");
-    return false;
-  }
-  const pill = mainWindow;
-  if (pill && !pill.isDestroyed() && pill.isFocused()) {
-    pill.blur();
-    await wait(140);
-  }
-  let front = await getFrontmostContext();
-  const ours = getFreestyleAppExclusions();
-  // Practice mode: don't osascript-activate Freestyle (we're already there).
-  if (
-    front.appName &&
-    !isRemixTargetAllowed(front.appName, ours, remixPracticeTarget)
-  ) {
-    await activateAnchorApp(anchor.appName);
-    front = await getFrontmostContext();
-  }
-  return front.appName === anchor.appName;
-}
-
-/** Keyboard-tier selection via the app's Find (canvas editors). */
-const REMIX_IMAGE_MAX_BYTES = 15 * 1024 * 1024;
-const REMIX_IMAGE_TIMEOUT_MS = 15_000;
-
-async function fetchRemixImage(
-  url: string,
-): Promise<Electron.NativeImage | null> {
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-      return null;
-    }
-    const res = await fetch(url, {
-      signal: AbortSignal.timeout(REMIX_IMAGE_TIMEOUT_MS),
-      redirect: "follow",
-    });
-    if (!res.ok) return null;
-    const type = res.headers.get("content-type") ?? "";
-    if (!type.startsWith("image/")) return null;
-    const buffer = Buffer.from(await res.arrayBuffer());
-    if (buffer.byteLength === 0 || buffer.byteLength > REMIX_IMAGE_MAX_BYTES) {
-      return null;
-    }
-    const image = nativeImage.createFromBuffer(buffer);
-    return image.isEmpty() ? null : image;
-  } catch (err) {
-    hotkeyLog.warn(`Remix image fetch failed: ${err}`);
-    return null;
-  }
-}
-
-/** Bring the anchored app frontmost (macOS); settle before re-check. */
-async function activateAnchorApp(appName: string): Promise<void> {
-  if (process.platform !== "darwin") return;
-  try {
-    await execAsync(
-      "osascript",
-      ["-e", `tell application ${JSON.stringify(appName)} to activate`],
-      2000,
-    );
-    await wait(150);
-  } catch (err) {
-    hotkeyLog.warn(`Could not re-activate "${appName}": ${err}`);
-  }
-}
-
-// Remix bar — bottom-edge sliver; hides while the pill is up.
-
-let remixBarWindow: BrowserWindow | null = null;
-let remixBarEnabled = true;
-// Held during onboarding; seeded from settings, corrected by startup probe.
-let remixBarHeldForOnboarding = readSettings().onboardingComplete !== true;
-let remixBarFollowTimer: NodeJS.Timeout | null = null;
-/** Last display we placed on (follow timer ignores OS Y drift). */
-let remixBarPlacedDisplay: number | null = null;
-const REMIX_BAR_WIDTH = 120;
-const REMIX_BAR_HEIGHT = 18;
-const REMIX_BAR_FOLLOW_MS = 3_000;
-/** Window hangs past work area so the drawn sliver meets the screen edge. */
-const REMIX_BAR_EDGE_OVERHANG = 6;
-/** Delay before measuring OS Dock constraint after placement. */
-const REMIX_BAR_CALIBRATE_MS = 48;
-const REMIX_BAR_REOPEN_COOLDOWN_MS = 700;
-const REMIX_BAR_RESHOW_DELAY_MS = 400;
-let lastPillHideAt = 0;
-let remixBarShowTimer: NodeJS.Timeout | null = null;
-
-/** Per-display Y offset: macOS Dock relocates the panel off the work-area edge.
- *  Measured (not hard-coded); absolute so remixBarLearn is idempotent. */
-const remixBarAdjust = new Map<number, number>();
-
-function remixBarBasePosition(): { x: number; y: number; displayId: number } {
-  const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-  const wa = display.workArea;
-  return {
-    x: wa.x + Math.round((wa.width - REMIX_BAR_WIDTH) / 2),
-    y: wa.y + wa.height - REMIX_BAR_HEIGHT + REMIX_BAR_EDGE_OVERHANG,
-    displayId: display.id,
-  };
-}
-
-function remixBarPosition(): { x: number; y: number; displayId: number } {
-  const base = remixBarBasePosition();
-  return { ...base, y: base.y + (remixBarAdjust.get(base.displayId) ?? 0) };
-}
-
-/** Learn OS Y offset from unadjusted position (absolute, idempotent). */
-function remixBarLearn(): void {
-  setTimeout(() => {
-    const win = remixBarWindow;
-    if (!win || win.isDestroyed() || !win.isVisible()) return;
-    const base = remixBarBasePosition();
-    remixBarAdjust.set(base.displayId, win.getBounds().y - base.y);
-  }, REMIX_BAR_CALIBRATE_MS);
-}
-
-function createRemixBarWindow(): void {
-  if (remixBarWindow) return;
-  const { x, y } = remixBarPosition();
-  const win = new BrowserWindow({
-    width: REMIX_BAR_WIDTH,
-    height: REMIX_BAR_HEIGHT,
-    x,
-    y,
-    show: false,
-    frame: false,
-    transparent: true,
-    resizable: false,
-    hasShadow: false,
-    alwaysOnTop: true,
-    skipTaskbar: true,
-    autoHideMenuBar: true,
-    focusable: false,
-    ...(process.platform === "darwin" ? { type: "panel" as const } : {}),
-    webPreferences: {
-      preload: join(__dirname, "../preload/index.js"),
-      sandbox: false,
-      // Same transparent-overlay caveat as the pill window: occlusion
-      // misdetection would freeze its animations.
-      backgroundThrottling: false,
-    },
-  });
-  win.setAlwaysOnTop(true, "screen-saver");
-  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-  win.on("closed", () => {
-    remixBarWindow = null;
-  });
-  void win.loadURL(getRemixBarURL());
-  remixBarWindow = win;
-}
-
-/** First show at opacity 0, learn Dock offset, then become visible. */
-let remixBarCalibrating = false;
-
-function calibrateThenShow(bar: BrowserWindow, displayId: number): void {
-  if (remixBarCalibrating) {
-    bar.showInactive();
-    return;
-  }
-  remixBarCalibrating = true;
-  bar.setOpacity(0);
-  bar.showInactive();
-  const base = remixBarBasePosition();
-  setTimeout(() => {
-    remixBarCalibrating = false;
-    const live = remixBarWindow;
-    if (!live || live.isDestroyed()) return;
-    try {
-      remixBarAdjust.set(displayId, live.getBounds().y - base.y);
-      const next = remixBarPosition();
-      live.setBounds({
-        x: next.x,
-        y: next.y,
-        width: REMIX_BAR_WIDTH,
-        height: REMIX_BAR_HEIGHT,
-      });
-    } finally {
-      // Whatever happened above, the bar must not be left invisible.
-      live.setOpacity(1);
-    }
-    // Re-learn after correction in case the display needs another pass.
-    remixBarLearn();
-  }, REMIX_BAR_CALIBRATE_MS);
-}
-
-function updateRemixBar(): void {
-  const shouldShow =
-    remixBarEnabled && !remixBarHeldForOnboarding && !mainWindow?.isVisible();
-  if (!shouldShow) {
-    if (remixBarShowTimer) {
-      clearTimeout(remixBarShowTimer);
-      remixBarShowTimer = null;
-    }
-    if (remixBarFollowTimer) {
-      clearInterval(remixBarFollowTimer);
-      remixBarFollowTimer = null;
-    }
-    remixBarWindow?.hide();
-    return;
-  }
-  const sinceHide = Date.now() - lastPillHideAt;
-  if (!remixBarWindow?.isVisible() && sinceHide < REMIX_BAR_RESHOW_DELAY_MS) {
-    if (!remixBarShowTimer) {
-      remixBarShowTimer = setTimeout(() => {
-        remixBarShowTimer = null;
-        updateRemixBar();
-      }, REMIX_BAR_RESHOW_DELAY_MS - sinceHide);
-    }
-    return;
-  }
-  if (!remixBarWindow) createRemixBarWindow();
-  const win = remixBarWindow;
-  if (!win) return;
-  const place = (): void => {
-    const bar = remixBarWindow;
-    if (!bar || bar.isDestroyed()) return;
-    if (
-      !remixBarEnabled ||
-      remixBarHeldForOnboarding ||
-      mainWindow?.isVisible()
-    )
-      return;
-    const { x, y, displayId } = remixBarPosition();
-    bar.setBounds({ x, y, width: REMIX_BAR_WIDTH, height: REMIX_BAR_HEIGHT });
-    remixBarPlacedDisplay = displayId;
-
-    if (bar.isVisible() || remixBarAdjust.has(displayId)) {
-      if (!bar.isVisible()) bar.showInactive();
-      remixBarLearn();
-      return;
-    }
-    calibrateThenShow(bar, displayId);
-  };
-  if (win.webContents.isLoading()) {
-    win.webContents.once("did-finish-load", place);
-  } else {
-    place();
-  }
-  if (!remixBarFollowTimer) {
-    remixBarFollowTimer = setInterval(() => {
-      const bar = remixBarWindow;
-      if (!bar || bar.isDestroyed() || !bar.isVisible()) return;
-      // Compare display id, not Y — OS holds the window off the computed position.
-      const { x, y, displayId } = remixBarPosition();
-      if (displayId === remixBarPlacedDisplay) return;
-      bar.setBounds({ x, y, width: REMIX_BAR_WIDTH, height: REMIX_BAR_HEIGHT });
-      remixBarPlacedDisplay = displayId;
-      remixBarLearn();
-    }, REMIX_BAR_FOLLOW_MS);
-  }
-}
-
-function handleRemixBarOpen(): void {
-  if (!remixBarEnabled) return;
-  if (mainWindow?.isVisible()) return;
-  if (Date.now() - lastPillHideAt < REMIX_BAR_REOPEN_COOLDOWN_MS) return;
-  remixSelectionRequested = false;
-  captureRemixSelection();
-  showPill();
-  sendToPill("remix:open-chat");
-  updateRemixBar();
-}
-
-function applyRemixSettings(settings: Record<string, string>): void {
-  // Absent means on.
-  remixBarEnabled = settings[SETTINGS_KEYS.remixBarEnabled] !== "false";
-  remixInitialized = true;
-  updateRemixBar();
-  const configured = settings[SETTINGS_KEYS.remixHotkey];
-  scheduleRemixHotkeyRegistration(
-    configured && isValidAccelerator(configured) ? configured : undefined,
-  );
-}
-
 const DEFAULT_HOTKEY = getDefaultHotkey();
-const DEFAULT_REMIX_HOTKEY = getDefaultRemixHotkey();
 const HOTKEY_MODIFIER_PARTS = new Set([
   "alt",
   "option",
@@ -3972,210 +3031,6 @@ function sendHotkeyUp(): void {
   }
   mainWindow?.webContents.send("hotkey:up");
   settingsWindow?.webContents.send("hotkey:up");
-}
-
-/** Send to the pill, deferring until it exists so bursty IPC stays ordered. */
-function sendToPill(channel: string, payload?: unknown): void {
-  if (pillReadyPromise) {
-    void pillReadyPromise.then(() => {
-      mainWindow?.webContents.send(channel, payload);
-    });
-    return;
-  }
-  mainWindow?.webContents.send(channel, payload);
-}
-
-/** False if the remix chord includes C — injected Cmd/Ctrl+C collides with the held key. */
-function canCopySelectionWhileHeld(): boolean {
-  const parts = currentRemixAccel?.split("+") ?? [];
-  return !parts.some((part) => part.trim().toLowerCase() === "c");
-}
-
-let remixSelectionRequested = false;
-
-function captureRemixSelection(): void {
-  if (remixSelectionRequested) return;
-  remixSelectionRequested = true;
-
-  void Promise.allSettled([
-    isSecureInputActive().then((secure) =>
-      secure
-        ? Promise.reject(new Error("secure-input"))
-        : copySelectionFromFocusedApp(),
-    ),
-    getFrontmostContext(),
-  ]).then(([sel, front]) => {
-    const context =
-      front.status === "fulfilled"
-        ? front.value
-        : { appName: null, windowTitle: null, url: null };
-    remixAnchor = { ...context, capturedAt: Date.now() };
-    if (sel.status === "rejected") {
-      hotkeyLog.warn(`Selection capture failed: ${sel.reason}`);
-    }
-    sendToPill("remix:selection", {
-      text: sel.status === "fulfilled" ? sel.value : null,
-      ...clipboardPreviewFields(),
-      ...remixAnchor,
-    });
-  });
-}
-
-/** The remix hotkey went down: put the pill up straight away. */
-function handleRemixHotkeyDown(): void {
-  if (remixPressed) return;
-  remixPressed = true;
-
-  // Fn+Control shares Fn with dictation; a slow press starts a rogue recording.
-  // Cancel on the remix channel — ordinary cancel would hide the pill we need.
-  if (hotkeyPressed) {
-    hotkeyPressed = false;
-    clearHotkeyStuckWatchdog();
-    sendToPill("remix:supersede");
-  }
-
-  setRemixRouteKeys(true);
-  armRemixStuckWatchdog();
-  remixSelectionRequested = false;
-  showPill();
-  sendToPill("remix:down");
-  // Mirror to dashboard (onboarding keycaps / Remix demo).
-  settingsWindow?.webContents.send("remix:down");
-
-  // Read selection on press so empty highlight is known before voice starts.
-  if (canCopySelectionWhileHeld()) captureRemixSelection();
-}
-
-function handleRemixHotkeyUp(): void {
-  if (!remixPressed) return;
-  remixPressed = false;
-  clearRemixStuckWatchdog();
-  sendToPill("remix:up");
-  settingsWindow?.webContents.send("remix:up");
-  captureRemixSelection();
-}
-
-let remixStuckTimer: NodeJS.Timeout | null = null;
-
-function clearRemixStuckWatchdog(): void {
-  if (remixStuckTimer) {
-    clearTimeout(remixStuckTimer);
-    remixStuckTimer = null;
-  }
-}
-
-function armRemixStuckWatchdog(): void {
-  clearRemixStuckWatchdog();
-  remixStuckTimer = setTimeout(() => {
-    remixStuckTimer = null;
-    if (!remixPressed) return;
-    hotkeyLog.warn(
-      "Remix hotkey saw no key-up for 5 minutes; forcing release.",
-    );
-    handleRemixHotkeyUp();
-  }, HOTKEY_STUCK_TIMEOUT_MS);
-}
-
-/** Remix chord + digit routes; claimed while the card is up. Spell modifiers
- *  (Control is physically down); Fn isn't expressible as an accelerator. */
-const REMIX_ROUTE_MODIFIER =
-  process.platform === "darwin" ? "Control" : "Control+Alt";
-const REMIX_ROUTE_DIGITS = ["1", "2", "3"];
-let remixRouteKeysHeld = false;
-
-function setRemixRouteKeys(open: boolean): void {
-  if (open === remixRouteKeysHeld) return;
-  remixRouteKeysHeld = open;
-
-  for (const [index, digit] of REMIX_ROUTE_DIGITS.entries()) {
-    const accel = `${REMIX_ROUTE_MODIFIER}+${digit}`;
-    if (!open) {
-      try {
-        globalShortcut.unregister(accel);
-      } catch {}
-      continue;
-    }
-    try {
-      const claimed = globalShortcut.register(accel, () => {
-        if (mainWindow?.isVisible()) {
-          mainWindow.webContents.send("remix:route", index);
-        }
-      });
-      // Log when the OS already owns the chord.
-      if (!claimed) {
-        hotkeyLog.warn(`Route shortcut "${accel}" is already taken.`);
-      }
-    } catch (err) {
-      hotkeyLog.warn(`Could not claim "${accel}" for a remix route: ${err}`);
-    }
-  }
-}
-
-function scheduleRemixHotkeyRegistration(hotkey?: string): void {
-  void registerRemixHotkey(hotkey).catch((err) => {
-    hotkeyLog.error(
-      `Remix hotkey registration failed: ${err instanceof Error ? err.message : String(err)}`,
-    );
-  });
-}
-
-/** Start the remix native listener. No globalShortcut fallback (needs hold/tap). */
-async function registerRemixHotkey(hotkey?: string): Promise<void> {
-  if (remixKeyListener) {
-    remixKeyListener.stop();
-    remixKeyListener = null;
-  }
-  remixPressed = false;
-
-  remixHotkeyPreference = hotkey ?? remixHotkeyPreference;
-  const configured = hotkey ?? remixHotkeyPreference;
-  const normalized =
-    configured && isValidAccelerator(configured)
-      ? normalizeAccelerator(configured)
-      : null;
-  const accel = normalized ?? DEFAULT_REMIX_HOTKEY;
-
-  // Dictation wins on chord clash; remix stays off until Settings resolves it.
-  if (currentHotkeyAccel && accel === currentHotkeyAccel) {
-    hotkeyLog.warn(
-      `Remix hotkey "${accel}" is already the dictation hotkey; remix disabled.`,
-    );
-    return;
-  }
-
-  currentRemixAccel = accel;
-
-  const listener = new NativeKeyListener({
-    hotkey: accel,
-    onKeyDown: handleRemixHotkeyDown,
-    onKeyUp: handleRemixHotkeyUp,
-    onError: (error) => {
-      hotkeyLog.error(`Remix key listener error: ${error}`);
-    },
-    onReady: () => {
-      hotkeyLog.debug(`Remix key listener ready for "${accel}"`);
-    },
-    onPermanentFailure: () => {
-      if (remixKeyListener !== listener) return;
-      hotkeyLog.error("Remix key listener permanently failed; remix off.");
-      listener.stop();
-      remixKeyListener = null;
-    },
-  });
-  remixKeyListener = listener;
-
-  const started = await listener.start();
-  if (remixKeyListener !== listener) {
-    listener.stop();
-    return;
-  }
-  if (!started) {
-    hotkeyLog.warn(
-      `Remix key listener unavailable for "${accel}"; remix are off.`,
-    );
-    listener.stop();
-    remixKeyListener = null;
-  }
 }
 
 const HOTKEY_STUCK_TIMEOUT_MS = 5 * 60 * 1000;
@@ -4401,8 +3256,6 @@ async function registerHotkey(hotkey?: string): Promise<void> {
     if (started) {
       accessibilityConfirmed = true;
       hotkeyDegradedNotified = false;
-      // Dictation hotkey moved — re-resolve remix (may free or steal a chord).
-      if (remixInitialized) scheduleRemixHotkeyRegistration();
     } else {
       hotkeyLog.warn(
         "Native key listener unavailable, falling back to Electron globalShortcut (toggle mode).",
@@ -4449,14 +3302,6 @@ app.on("will-quit", () => {
   if (keyListener) {
     keyListener.stop();
     keyListener = null;
-  }
-  if (remixKeyListener) {
-    remixKeyListener.stop();
-    remixKeyListener = null;
-  }
-  if (remixBarFollowTimer) {
-    clearInterval(remixBarFollowTimer);
-    remixBarFollowTimer = null;
   }
   if (micListener) {
     micListener.stop();

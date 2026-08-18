@@ -629,7 +629,7 @@ async function doCopySelection(
   // managers repopulate an emptied clipboard, and comparing against the
   // previous text alone would miss a selection whose text happens to equal
   // what was already on it.
-  const sentinel = `freestyle-remix-${Date.now()}`;
+  const sentinel = `freestyle-copy-${Date.now()}`;
   clipboard.writeText(sentinel);
 
   let selection: string | null = null;

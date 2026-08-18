@@ -7,8 +7,6 @@ export const SETTINGS_KEYS = {
   cleanupOverallTone: "cleanup_overall_tone",
   cleanupPersonalTone: "cleanup_personal_tone",
   cleanupWorkTone: "cleanup_work_tone",
-  remixHotkey: "remix_hotkey",
-  remixBarEnabled: "remix_bar_enabled",
   freestyleCloudPanelExpanded: "freestyle_cloud_panel_expanded",
   hotkey: "hotkey",
   hotkeyMode: "hotkey_mode",

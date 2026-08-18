@@ -20,9 +20,8 @@ let serverPort: number;
 const DEFAULT_PORT = 4649;
 
 /**
- * Wait for a window whose URL is neither the pill nor the remix bar —
- * that's the dashboard / onboarding window. The pill (pill.html) and the
- * remix bar (bar.html) are auxiliary windows and may appear first.
+ * Wait for a window that isn't the pill — that's the dashboard / onboarding
+ * window. The pill (pill.html) is an auxiliary window and may appear first.
  */
 async function waitForDashboardWindow(
   electronApp: ElectronApplication,
@@ -227,7 +226,7 @@ test("sidebar navigation is rendered", async () => {
 // Runs LAST among the dashboard tests: completing onboarding changes the
 // window's route (and, signed out, lands on the login gate), which the
 // earlier tests must not inherit.
-test("onboarding flow reaches the draft and remix steps and completes", async () => {
+test("onboarding flow reaches the draft step and completes", async () => {
   test.skip(
     !dashboardPage.url().includes("/onboarding"),
     "onboarding is not active in this run",
@@ -243,33 +242,18 @@ test("onboarding flow reaches the draft and remix steps and completes", async ()
   // Language step.
   await page.getByRole("button", { name: "Continue" }).click();
 
-  // Draft step — the Gmail mockup. Typing into the body enables Continue.
+  // Draft step — the Gmail mockup, and the last step. Typing into the body
+  // enables the finish button.
   await page.getByText("New Message").waitFor({ state: "visible" });
-  const continueButton = page.getByRole("button", { name: "Continue" });
-  await expect(continueButton).toBeDisabled();
+  const finishButton = page.getByRole("button", {
+    name: "Start using Freestyle",
+  });
+  await expect(finishButton).toBeDisabled();
   const body = page.locator('[role="textbox"]');
   await body.click();
   await body.fill("Happy birthday Sam — cake on Friday.");
-  await expect(continueButton).toBeEnabled();
-  await continueButton.click();
+  await expect(finishButton).toBeEnabled();
+  await finishButton.click();
 
-  // Remix step — renders the non-interactive scripted variant under E2E.
-  await page
-    .getByText("Remix needs an assistant model", { exact: false })
-    .waitFor({ state: "visible", timeout: 15_000 });
-
-  await page.getByRole("button", { name: "Start using Freestyle" }).click();
   await page.waitForURL(/\/today/, { timeout: 15_000 });
-
-  // Practice-target mode must be off once onboarding is done.
-  const practiceTarget = await page.evaluate(() =>
-    (
-      window as unknown as {
-        electron: {
-          ipcRenderer: { invoke: (channel: string) => Promise<boolean> };
-        };
-      }
-    ).electron.ipcRenderer.invoke("e2e:remix-practice-target"),
-  );
-  expect(practiceTarget).toBe(false);
 });

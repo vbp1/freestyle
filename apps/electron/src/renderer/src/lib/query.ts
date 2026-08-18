@@ -67,9 +67,6 @@ export const queryKeys = {
       ["vocabulary", page, search] as const,
   },
 
-  /** Remix practice runs. */
-  remixRuns: ["remix", "runs"] as const,
-
   cloud: {
     usage: ["cloud-usage"] as const,
     orgs: ["cloud-orgs"] as const,

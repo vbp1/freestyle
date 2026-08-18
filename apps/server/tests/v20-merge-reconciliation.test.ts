@@ -82,6 +82,8 @@ describe("v20 merge reconciliation", () => {
     expect(session.id).toBe(1);
 
     expect(hasTable(db!, "dismissed_notifications")).toBe(true);
+    // The prototype's leftover Remix table is dropped by the fork migration.
+    expect(hasTable(db!, "remix_threads")).toBe(false);
 
     db.prepare(
       `INSERT INTO sessions (host, token, user_id, email, updated_at)
@@ -90,7 +92,7 @@ describe("v20 merge reconciliation", () => {
     ).run("http://localhost:8787", "tok2", "u1", "user@example.com", 1);
   });
 
-  it("repairs a main-lineage DB: host-keyed sessions but no Remix tables", () => {
+  it("repairs a main-lineage DB: host-keyed sessions, no Remix tables left", () => {
     db = new DatabaseSync(":memory:");
     db.exec(`
       ${VERSION_AND_SETTINGS}
@@ -115,8 +117,10 @@ describe("v20 merge reconciliation", () => {
 
     initSchema(db);
 
+    // Remix is not part of this build: the migration must never bring its
+    // tables back, whatever lineage the database came from.
     for (const table of ["remix_threads", "remix_messages", "remix_runs"]) {
-      expect(hasTable(db!, table)).toBe(true);
+      expect(hasTable(db!, table)).toBe(false);
     }
     expect(hostIsPrimaryKey(db!)).toBe(true);
   });
@@ -148,7 +152,7 @@ describe("v20 merge reconciliation", () => {
     expect(version()).toBeGreaterThanOrEqual(20);
 
     initSchema(db);
-    expect(hasTable(db!, "remix_threads")).toBe(true);
+    expect(hasTable(db!, "remix_threads")).toBe(false);
     expect(hasTable(db!, "dismissed_notifications")).toBe(true);
     expect(hostIsPrimaryKey(db!)).toBe(true);
     const session = db

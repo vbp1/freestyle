@@ -7,7 +7,7 @@ import { countFixes } from "./fixes.js";
 // and would otherwise perturb test module-mock ordering.
 const DEFAULT_CLOUD_URL = "https://service.freestylevoice.com";
 
-const SCHEMA_VERSION = 21;
+const SCHEMA_VERSION = 100;
 
 // Legacy default format-rule patterns (used only by pre-v12 migrations below):
 // domain/phrase entries match as substrings of url+title+app; bare words match
@@ -578,55 +578,9 @@ function applyMigrations(db: DatabaseSync, currentVersion: number): void {
       applyHostKeyedSessions(db);
     }
 
-    // Remix: chat threads (UIMessage JSON verbatim — the AI SDK owns the
-    // shape) and one row per write into the user's document, which powers
-    // Revert and the history view. The cloud stores none of this.
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS remix_threads (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        last_active_at TEXT NOT NULL DEFAULT (datetime('now'))
-      )
-    `);
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS remix_messages (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        thread_id INTEGER NOT NULL REFERENCES remix_threads(id) ON DELETE CASCADE,
-        message_id TEXT NOT NULL,
-        ui_message TEXT NOT NULL,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        UNIQUE(thread_id, message_id)
-      )
-    `);
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS remix_runs (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        thread_id INTEGER REFERENCES remix_threads(id) ON DELETE SET NULL,
-        lane TEXT NOT NULL CHECK(lane IN ('transform','agent')),
-        instruction TEXT NOT NULL,
-        before_text TEXT,
-        after_text TEXT NOT NULL,
-        app_name TEXT,
-        llm_provider TEXT,
-        llm_model TEXT,
-        input_tokens INTEGER NOT NULL DEFAULT 0,
-        output_tokens INTEGER NOT NULL DEFAULT 0,
-        cost_usd REAL NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL DEFAULT (datetime('now'))
-      )
-    `);
-    // The feature shipped briefly under "commands"; carry those settings over
-    // so nobody loses a configured hotkey to the rename.
-    db.exec(`
-      INSERT INTO settings (key, value, updated_at)
-        SELECT 'remix_hotkey', value, datetime('now') FROM settings WHERE key = 'command_hotkey'
-        ON CONFLICT(key) DO NOTHING
-    `);
-    db.exec(`
-      INSERT INTO settings (key, value, updated_at)
-        SELECT 'remix_enabled', value, datetime('now') FROM settings WHERE key = 'commands_enabled'
-        ON CONFLICT(key) DO NOTHING
-    `);
+    // The Remix prototype shipped its settings under "commands" first. Remix
+    // itself is gone from this fork (see the v100 step below), so only the
+    // stale keys need clearing.
     db.exec(
       "DELETE FROM settings WHERE key IN ('command_hotkey', 'commands_enabled')",
     );
@@ -662,6 +616,25 @@ function applyMigrations(db: DatabaseSync, currentVersion: number): void {
       db.exec(
         "CREATE INDEX IF NOT EXISTS idx_model_configs_type_default ON model_configs(type, is_default)",
       );
+    }
+  }
+
+  if (currentVersion < 100) {
+    // Fork migrations start at 100 to stay clear of upstream's numbering, so
+    // they still run on a database an upstream build stamped past 21.
+    //
+    // Remix (the second hotkey, its chat surface and agent runs) is not part of
+    // this build. Drop what it left behind rather than carrying three unread
+    // tables and two dead settings rows forever.
+    try {
+      db.exec("DROP TABLE IF EXISTS remix_messages");
+      db.exec("DROP TABLE IF EXISTS remix_runs");
+      db.exec("DROP TABLE IF EXISTS remix_threads");
+      db.exec(
+        "DELETE FROM settings WHERE key IN ('remix_hotkey', 'remix_enabled')",
+      );
+    } catch {
+      // A partially migrated database may not have them; nothing to clean up.
     }
   }
 
