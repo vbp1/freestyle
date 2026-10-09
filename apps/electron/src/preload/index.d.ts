@@ -103,6 +103,9 @@ declare global {
       onPillPositionChanged: (
         callback: (position: string) => void,
       ) => () => void;
+      onPasteTargetMissing: (
+        callback: (missing: boolean) => void,
+      ) => () => void;
       // Output mode
       sendOutputModeChanged: (mode: string) => void;
       onOutputModeChanged: (callback: (mode: string) => void) => () => void;

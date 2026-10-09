@@ -210,6 +210,15 @@ const api = {
     return () =>
       ipcRenderer.removeListener("settings:pill-position-changed", handler);
   },
+  // True while there is certainly no text field to paste into (Windows).
+  onPasteTargetMissing: (
+    callback: (missing: boolean) => void,
+  ): (() => void) => {
+    const handler = (_: unknown, missing: boolean): void => callback(missing);
+    ipcRenderer.on("pill:paste-target-missing", handler);
+    return () =>
+      ipcRenderer.removeListener("pill:paste-target-missing", handler);
+  },
   // Output mode
   sendOutputModeChanged: (mode: string): void =>
     ipcRenderer.send("settings:output-mode-changed", mode),

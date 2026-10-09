@@ -325,6 +325,8 @@ const BLUR = "blur(20px) saturate(120%)";
 /** Cream ink, and the terracotta the palette reserves for failures. */
 const INK = "#F5F1E4";
 const ALERT = "#E0805F";
+/** The recording badge: a true red, distinct from the warm ALERT orange. */
+const REC_DOT = "#E5484D";
 /**
  * The waveform is the exception to the cream: solid white at full opacity, in
  * every state. Level is expressed by bar height alone, so nothing here is
@@ -404,6 +406,10 @@ export default function AppPage(): React.JSX.Element {
     setPillNoticeState(notice);
   }, []);
   const [canRetry, setCanRetry] = useState(false);
+  // Main checks at hotkey down whether anything can receive the text (it
+  // copies to the clipboard instead when not). Kept apart from `pillNotice`:
+  // it is a heads-up, not a failure, and the session reset must not wipe it.
+  const [pasteTargetMissing, setPasteTargetMissing] = useState(false);
 
   const supportsSessionTransportRef = useRef(false);
   const recordingSessionUsesTransportRef = useRef(false);
@@ -1850,6 +1856,9 @@ export default function AppPage(): React.JSX.Element {
 
     // Listen for live changes from the settings UI
     const removePillPos = window.api?.onPillPositionChanged(applyPillPosition);
+    const removePasteTarget = window.api?.onPasteTargetMissing?.(
+      setPasteTargetMissing,
+    );
     const removeOutputMode = window.api?.onOutputModeChanged((mode) => {
       _outputMode = mode;
     });
@@ -1884,6 +1893,7 @@ export default function AppPage(): React.JSX.Element {
     });
     return () => {
       removePillPos?.();
+      removePasteTarget?.();
       removeOutputMode?.();
       removeCancelMode?.();
       removeAudioDucking?.();
@@ -2075,11 +2085,14 @@ export default function AppPage(): React.JSX.Element {
               ? isFreestyleCloud
                 ? "Cloud offline"
                 : "Unavailable"
-              : null;
+              : pasteTargetMissing
+                ? "Nowhere to paste"
+                : null;
   const statusIsAlert =
     pillNotice === "unavailable" ||
     pillNotice === "sign-in" ||
-    pillNotice === "limit";
+    pillNotice === "limit" ||
+    (!pillNotice && pasteTargetMissing);
 
   // Only worth showing when more than one dictation is stacked up; a single
   // in-flight transcription is already implied by the sweeping waveform. A
@@ -2356,6 +2369,30 @@ export default function AppPage(): React.JSX.Element {
             box-shadow: ${PILL_SHADOW};
           }
 
+          /* "Recording" badge on the capsule's corner: the waveform owns the
+             whole core, so the dot sits on the edge instead of inside it and
+             the capsule keeps its size. The ring is the capsule's own
+             surface colour, so the dot reads as cut into the edge. */
+          .pill-rec-dot {
+            position: absolute;
+            top: -3px;
+            left: -3px;
+            width: 9px;
+            height: 9px;
+            border-radius: 999px;
+            background: ${REC_DOT};
+            box-shadow: 0 0 0 2px ${SURFACE};
+            pointer-events: none;
+            animation: pill-rec-pulse 1.6s ease-in-out infinite;
+          }
+          @keyframes pill-rec-pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.4; }
+          }
+          @media (prefers-reduced-motion: reduce) {
+            .pill-rec-dot { animation: none; }
+          }
+
           .pill-capsule[data-exit="cancelled"],
           .pill-capsule[data-exit="quiet"] {
             opacity: 0;
@@ -2580,6 +2617,9 @@ export default function AppPage(): React.JSX.Element {
                 marginTop: pillAlign === "start" ? 8 : 0,
               }}
             >
+              {state === "recording" && (
+                <span className="pill-rec-dot" aria-hidden="true" />
+              )}
               {/* The fixed core: the cancel slot's width is driven by the draw
                   loop, from zero (closed) to CANCEL_SLOT — the disc plus the
                   gap to the waveform — and the waveform gives up exactly that

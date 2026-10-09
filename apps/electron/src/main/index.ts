@@ -71,6 +71,7 @@ import {
   Notification,
   nativeImage,
   net,
+  powerMonitor,
   protocol,
   screen,
   shell,
@@ -89,6 +90,13 @@ import { bearerAuthHeaders } from "../shared/server-auth";
 import { SETTINGS_KEYS } from "../shared/settings-keys";
 import { AudioPlaybackController } from "./audio-control/controller";
 import { recoverDuckedVolumeFromCrash } from "./audio-control/volume-ducker";
+import {
+  type FocusProbeResult,
+  type PhysicalRect,
+  probeFocus,
+  stopFocusProbe,
+  warmUpFocusProbe,
+} from "./focus-probe";
 import { HotkeyRecorder } from "./hotkey-recorder";
 import { normalizeAccelerator } from "./hotkey-utils";
 import { NativeKeyListener } from "./key-listener";
@@ -472,6 +480,7 @@ function setProgrammaticPosition(
 
 /** Which capsule edge stays pinned when the window grows around the pill. */
 function getPillAnchor(): { side: "center" | "right"; edge: "top" | "bottom" } {
+  if (pillCaretAnchor) return { side: "center", edge: pillCaretAnchor.edge };
   const position = (readSettings().pillPosition as string) || "bottom-center";
   if (position === "custom") {
     return {
@@ -876,12 +885,22 @@ function createAppWindow(): void {
     }, 200);
   });
 
+  // A rebuild replaces `mainWindow` before the old one finishes closing, so
+  // only clear the reference if it still points at this window.
+  const pillWindow = mainWindow;
   mainWindow.on("closed", () => {
     if (moveTimeout) {
       clearTimeout(moveTimeout);
       moveTimeout = null;
     }
-    mainWindow = null;
+    if (mainWindow === pillWindow) mainWindow = null;
+  });
+
+  // A dead renderer leaves a window that can never draw the capsule again.
+  mainWindow.webContents.on("render-process-gone", (_event, details) => {
+    if (details.reason === "clean-exit") return;
+    log.warn(`Pill renderer gone: ${details.reason} (${details.exitCode})`);
+    schedulePillRebuild(`renderer ${details.reason}`, { force: true });
   });
 
   mainWindow.webContents.setWindowOpenHandler((details) => {
@@ -1015,57 +1034,220 @@ function handlePluginAction(
  * visible.  `null` when no deferred show is in progress.
  */
 let pillReadyPromise: Promise<void> | null = null;
+/** A dictation wants the pill on screen (cleared by hidePill). */
+let pillWanted = false;
 
-function showPill(): void {
-  // Already waiting for a freshly-created pill to finish loading.
-  if (pillReadyPromise) return;
+/**
+ * Create the pill window hidden and resolve once its renderer can take IPC.
+ * While this is pending, `sendHotkeyDown` defers its messages and `showPill`
+ * defers the reveal, so nothing sent to a half-loaded page is lost.
+ */
+function loadPillWindow(): Promise<void> {
+  createAppWindow();
+  // createAppWindow() synchronously assigns mainWindow, but TypeScript
+  // cannot track mutations through function calls.
+  const win = mainWindow as BrowserWindow | null;
+  if (!win) return Promise.resolve();
 
-  if (!mainWindow) {
-    createAppWindow();
-    // createAppWindow() synchronously assigns mainWindow, but TypeScript
-    // cannot track mutations through function calls.  Re-read and bail
-    // out if the assignment unexpectedly failed.
-    const win = mainWindow as BrowserWindow | null;
-    if (!win) return;
-
-    // The window was just created with `show: false` and is still loading.
-    // Defer showing until the renderer finishes loading so IPC messages
-    // (e.g. hotkey:down) sent immediately after are not lost.
-    pillReadyPromise = new Promise<void>((resolve) => {
-      const cleanup = (): void => {
-        pillReadyPromise = null;
-        resolve();
-      };
-
-      // If the window is closed before it finishes loading, resolve the
-      // promise so deferred IPC calls are not stuck forever.
-      win.once("closed", cleanup);
-
-      win.webContents.once("did-finish-load", () => {
-        win.removeListener("closed", cleanup);
-        pillReadyPromise = null;
-        if (!mainWindow) {
-          resolve();
-          return;
-        }
-        const { x, y } = getAppWindowPosition();
-        setProgrammaticPosition(mainWindow, x, y);
-        mainWindow.showInactive();
-        updatePillEscape();
-        anchorPillToFocusedDisplay();
-        resolve();
-      });
+  const ready = new Promise<void>((resolve) => {
+    const done = (): void => {
+      if (pillReadyPromise === ready) pillReadyPromise = null;
+      resolve();
+    };
+    // A window closed before it finishes loading must not strand the
+    // deferred IPC calls waiting on this promise.
+    win.once("closed", done);
+    win.webContents.once("did-finish-load", () => {
+      win.removeListener("closed", done);
+      done();
+      // A rebuild requested while this window was loading may have been
+      // about a display or GPU state this window was created under.
+      if (pillRebuildPending) schedulePillRebuild("deferred while loading");
     });
-    return;
+  });
+  pillReadyPromise = ready;
+  return ready;
+}
+
+// ---- Pill placement at the text caret (Windows) ----
+// At hotkey down the focus probe tells us where the text will go. The capsule
+// then sits right next to the caret (or the focused text field), so the user
+// sees both that recording is on and where the words will land. Without that,
+// it takes the usual slot on the display of the window being worked in.
+
+/** How long a hotkey press may wait for the probe before showing the pill. */
+const FOCUS_PROBE_TIMEOUT_MS = 150;
+/** Space between the caret line and the capsule, in DIPs. */
+const CARET_GAP = 4;
+/** The capsule's inset from its window edge (renderer margin), in DIPs. */
+const CAPSULE_INSET = 8;
+/**
+ * A focused field taller than this is a whole editor or page, not a line to
+ * type on: hugging its edge would put the capsule far from the text.
+ */
+const MAX_ANCHOR_FIELD_HEIGHT = 160;
+
+/** Set while the capsule is pinned next to the caret for this dictation. */
+let pillCaretAnchor: { edge: "top" | "bottom" } | null = null;
+
+function physicalToDip(r: PhysicalRect): Electron.Rectangle {
+  return screen.screenToDipRect(null, {
+    x: r[0],
+    y: r[1],
+    width: Math.max(1, r[2] - r[0]),
+    height: Math.max(1, r[3] - r[1]),
+  });
+}
+
+/**
+ * Window slot that puts the capsule just below the caret line (or above it
+ * when there is no room below). `edge` is the capsule edge facing the text.
+ */
+function caretSlotFor(
+  target: FocusProbeResult,
+): { x: number; y: number; edge: "top" | "bottom" } | null {
+  let line: Electron.Rectangle;
+  let centerX: number;
+  if (target.caret) {
+    line = physicalToDip(target.caret);
+    centerX = line.x;
+  } else if (target.field?.editable && target.field.rect) {
+    line = physicalToDip(target.field.rect);
+    if (line.height > MAX_ANCHOR_FIELD_HEIGHT) return null;
+    // The caret position is unknown: favour the start of the field, where
+    // short inputs keep their text.
+    centerX = line.x + Math.min(line.width, 240) / 2;
+  } else {
+    return null;
   }
 
+  const wa = screen.getDisplayMatching(line).workArea;
+  const x = Math.round(
+    Math.min(
+      Math.max(centerX - APP_WIDTH / 2, wa.x),
+      wa.x + wa.width - APP_WIDTH,
+    ),
+  );
+  const below = line.y + line.height + CARET_GAP - CAPSULE_INSET;
+  if (below + APP_HEIGHT <= wa.y + wa.height) {
+    return { x, y: Math.round(below), edge: "top" };
+  }
+  const above = line.y - CARET_GAP + CAPSULE_INSET - APP_HEIGHT;
+  if (above >= wa.y) return { x, y: Math.round(above), edge: "bottom" };
+  return null;
+}
+
+/** The display of the window being worked in, when the probe saw one. */
+function foregroundDisplay(
+  target: FocusProbeResult | null,
+): Electron.Display | null {
+  if (!target?.fg || target.noTarget) return null;
+  return screen.getDisplayMatching(physicalToDip(target.fg.rect));
+}
+
+/** Tell the pill which capsule edge faces its anchor. */
+function sendPillAlignment(): void {
+  let alignment: string;
+  if (pillCaretAnchor) {
+    alignment = pillCaretAnchor.edge === "top" ? "custom-top" : "custom-bottom";
+  } else {
+    const position = (readSettings().pillPosition as string) || "bottom-center";
+    alignment = position === "custom" ? getPillAlignmentForCustom() : position;
+  }
+  mainWindow?.webContents.send("settings:pill-position-changed", alignment);
+}
+
+function revealPill(target: FocusProbeResult | null): void {
+  if (!mainWindow) return;
+  mainWindow.webContents.send(
+    "pill:paste-target-missing",
+    target?.noTarget === true,
+  );
   if (!mainWindow.isVisible()) {
-    const { x, y } = getAppWindowPosition();
+    const wasAnchored = pillCaretAnchor !== null;
+    const slot = target ? caretSlotFor(target) : null;
+    log.debug(
+      `Pill placement: ${slot ? `caret ${slot.x},${slot.y} (${slot.edge})` : "slot"} for ${JSON.stringify(target)}`,
+    );
+    pillCaretAnchor = slot ? { edge: slot.edge } : null;
+    const { x, y } = slot ?? getAppWindowPosition(foregroundDisplay(target));
     setProgrammaticPosition(mainWindow, x, y);
+    if (slot || wasAnchored) sendPillAlignment();
     mainWindow.showInactive();
+    // Topmost is set once at creation, but any other always-on-top window
+    // activated since then sits above it. Bump it back up without taking
+    // focus, or the capsule shows behind the very window it is over.
+    mainWindow.setAlwaysOnTop(true, "screen-saver");
+    mainWindow.moveTop();
   }
   updatePillEscape();
-  anchorPillToFocusedDisplay();
+  // The probe already placed it on the right display; this slower lookup is
+  // for platforms without one.
+  if (!target) anchorPillToFocusedDisplay();
+}
+
+function showPill(): void {
+  pillWanted = true;
+  if (!mainWindow && !pillReadyPromise) void loadPillWindow();
+
+  // Reveal once the window can draw (first use, or a rebuild in flight) and
+  // the probe has answered — unless the dictation ended in the meantime.
+  const ready = pillReadyPromise ?? Promise.resolve();
+  void Promise.all([ready, probeFocus(FOCUS_PROBE_TIMEOUT_MS)]).then(
+    ([, target]) => {
+      if (pillWanted) revealPill(target);
+    },
+  );
+}
+
+// ---- Pill self-heal ----
+// After sleep/wake, a monitor being plugged in or out, a scale change or a GPU
+// process restart, Windows can stop compositing the transparent pill window
+// while its renderer keeps running: the start chime plays, recording and paste
+// work, but the capsule never appears again until the app restarts. The pill is
+// hidden between dictations, so rebuilding it then costs nothing visible.
+let pillRebuildPending = false;
+let pillRebuildTimer: NodeJS.Timeout | null = null;
+const pillRebuildReasons = new Set<string>();
+/** Wake and replug fire several of these at once; rebuild once they settle. */
+const PILL_REBUILD_DEBOUNCE_MS = 1500;
+
+function schedulePillRebuild(
+  reason: string,
+  options: { force?: boolean } = {},
+): void {
+  pillRebuildReasons.add(reason);
+  if (options.force) {
+    rebuildPillWindow(true);
+    return;
+  }
+  if (pillRebuildTimer) clearTimeout(pillRebuildTimer);
+  pillRebuildTimer = setTimeout(() => {
+    pillRebuildTimer = null;
+    rebuildPillWindow(false);
+  }, PILL_REBUILD_DEBOUNCE_MS);
+}
+
+function rebuildPillWindow(force: boolean): void {
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) {
+    // Nothing built yet: the next showPill() creates a fresh window anyway.
+    pillRebuildPending = false;
+    pillRebuildReasons.clear();
+    return;
+  }
+  if (!force && (win.isVisible() || pillReadyPromise)) {
+    // Never pull the pill out from under a dictation; hidePill() retries.
+    pillRebuildPending = true;
+    return;
+  }
+  const reasons = [...pillRebuildReasons].join(", ");
+  pillRebuildPending = false;
+  pillRebuildReasons.clear();
+  log.info(`Rebuilding pill window (${reasons})`);
+  mainWindow = null;
+  win.destroy();
+  void loadPillWindow();
 }
 
 /**
@@ -1485,9 +1667,12 @@ async function getOpenAppCandidates(): Promise<OpenAppCandidate[]> {
 }
 
 function hidePill(): void {
+  pillWanted = false;
   if (mainWindow?.isVisible()) {
     mainWindow.hide();
   }
+  mainWindow?.webContents.send("pill:paste-target-missing", false);
+  if (pillRebuildPending) schedulePillRebuild("deferred until idle");
   // The next session starts as a bare capsule, so give the extra room back
   // now — the renderer's own collapse only runs when it animates a card away.
   setPillExpanded(false);
@@ -2203,6 +2388,14 @@ app.whenReady().then(async () => {
   ipcMain.handle(
     "paste:text",
     async (_event, text: string, _appContext?: string | null) => {
+      // Checked again now rather than trusting hotkey down: the user may
+      // have clicked into a text field while talking.
+      const target = await probeFocus(FOCUS_PROBE_TIMEOUT_MS);
+      if (target?.noTarget && text.trim()) {
+        await deliverOutput(text, OutputMode.Clipboard);
+        notifyCopiedInsteadOfPasted();
+        return;
+      }
       await deliverOutput(text, OutputMode.Paste);
     },
   );
@@ -2622,6 +2815,29 @@ app.whenReady().then(async () => {
   screen.on("display-removed", repositionPillForDisplayChange);
   screen.on("display-metrics-changed", repositionPillForDisplayChange);
 
+  // Pill self-heal triggers (see schedulePillRebuild).
+  powerMonitor.on("resume", () => schedulePillRebuild("resumed from sleep"));
+  powerMonitor.on("unlock-screen", () =>
+    schedulePillRebuild("screen unlocked"),
+  );
+  screen.on("display-added", () => schedulePillRebuild("display added"));
+  screen.on("display-removed", () => schedulePillRebuild("display removed"));
+  screen.on("display-metrics-changed", (_event, _display, changedMetrics) => {
+    // Work-area changes (taskbar autohide, docking) don't touch composition.
+    if (
+      changedMetrics.some((m) =>
+        ["bounds", "scaleFactor", "rotation"].includes(m),
+      )
+    ) {
+      schedulePillRebuild(`display ${changedMetrics.join("+")} changed`);
+    }
+  });
+  app.on("child-process-gone", (_event, details) => {
+    if (details.type !== "GPU") return;
+    log.warn(`GPU process gone: ${details.reason} (${details.exitCode})`);
+    schedulePillRebuild(`GPU process ${details.reason}`);
+  });
+
   if (readSettings().showDashboardOnLaunch !== false) {
     showSettingsWindow();
   }
@@ -2907,6 +3123,9 @@ app.whenReady().then(async () => {
   });
   micListener.start();
 
+  // The focus probe's first answer is slow; get it out of the way now.
+  if (process.platform === "win32") warmUpFocusProbe();
+
   // Listen for hotkey changes from the settings UI
   ipcMain.on("hotkey:update", (_event, newHotkey: string) => {
     scheduleHotkeyRegistration(newHotkey);
@@ -3105,6 +3324,15 @@ function notifyHotkeyDegraded(accel: string, nativeError: string): void {
   }
 }
 
+/** The dictation had nowhere to go (desktop, taskbar), so it was copied. */
+function notifyCopiedInsteadOfPasted(): void {
+  if (!Notification.isSupported()) return;
+  new Notification({
+    title: "Nothing to paste into",
+    body: "Your text is on the clipboard. Click where it should go and press Ctrl+V.",
+  }).show();
+}
+
 // Rate-limited so a broken paste backend doesn't fire a notification per
 // dictation.
 const PASTE_FAILED_NOTIFY_INTERVAL_MS = 30_000;
@@ -3298,6 +3526,7 @@ async function registerHotkey(hotkey?: string): Promise<void> {
 app.on("will-quit", () => {
   audioPlaybackController.restoreSync();
   stopLinuxPasteHelper();
+  stopFocusProbe();
   if (keyListener) {
     keyListener.stop();
     keyListener = null;

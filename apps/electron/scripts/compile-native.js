@@ -7,7 +7,8 @@
  * Runs during dev (predev) and build (prebuild) steps.
  *
  * macOS:  swiftc for Swift sources (universal arm64+x86_64)
- * Windows: cl.exe (MSVC) or gcc (MinGW) for C sources
+ * Windows: cl.exe (MSVC) or gcc (MinGW) for C sources; the .NET Framework
+ *          C# compiler that ships with Windows for C# sources
  * Linux:  gcc for C sources with X11/XTest/GIO/uinput support
  */
 
@@ -158,6 +159,58 @@ function compileWindows() {
       );
     } else {
       console.log(`  -> ${out}`);
+    }
+  }
+
+  compileWindowsCSharp();
+}
+
+/**
+ * C# helpers use UI Automation, which is far simpler from .NET than from C.
+ * They target .NET Framework 4.x, part of every supported Windows, so they
+ * need no extra runtime, and its compiler (csc.exe) ships with Windows too.
+ */
+function compileWindowsCSharp() {
+  const frameworkDir = join(
+    process.env.WINDIR ?? "C:\\Windows",
+    "Microsoft.NET",
+    "Framework64",
+    "v4.0.30319",
+  );
+  const csc = join(frameworkDir, "csc.exe");
+  const wpfDir = join(frameworkDir, "WPF");
+
+  const binaries = [
+    {
+      name: "windows-focus-probe.exe",
+      src: "windows-focus-probe.cs",
+      refs: [
+        "UIAutomationClient.dll",
+        "UIAutomationTypes.dll",
+        "WindowsBase.dll",
+      ],
+    },
+  ];
+
+  for (const bin of binaries) {
+    console.log(`  Compiling ${bin.name}...`);
+    const ok =
+      existsSync(csc) &&
+      run(csc, [
+        "-nologo",
+        "-optimize+",
+        "-target:exe",
+        `-out:${join(outputDir, bin.name)}`,
+        ...bin.refs.map((ref) => `-r:${join(wpfDir, ref)}`),
+        join(NATIVE_DIR, bin.src),
+      ]);
+    if (!ok) {
+      failures.push(bin.name);
+      console.warn(
+        `  WARNING: Failed to compile ${bin.name} (csc.exe: ${csc}). Feature may fall back to legacy mode.`,
+      );
+    } else {
+      console.log(`  -> ${join(outputDir, bin.name)}`);
     }
   }
 }

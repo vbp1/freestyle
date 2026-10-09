@@ -24,6 +24,7 @@ const EXPECTED = {
     "windows-fast-paste.exe",
     "windows-mic-listener.exe",
     "windows-output-volume.exe",
+    "windows-focus-probe.exe",
   ],
   linux: ["linux-key-listener", "linux-fast-paste"],
 };
