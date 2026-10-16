@@ -897,10 +897,16 @@ function createAppWindow(): void {
   });
 
   // A dead renderer leaves a window that can never draw the capsule again.
+  // Drop it rather than rebuild on the spot: the next hotkey press builds a
+  // fresh one. Rebuilding immediately loops while Windows is shutting down
+  // or logging off, when every new renderer dies at birth.
   mainWindow.webContents.on("render-process-gone", (_event, details) => {
     if (details.reason === "clean-exit") return;
     log.warn(`Pill renderer gone: ${details.reason} (${details.exitCode})`);
-    schedulePillRebuild(`renderer ${details.reason}`, { force: true });
+    if (mainWindow === pillWindow) mainWindow = null;
+    pillWindow.destroy();
+    // Reset the session latches a dictation in flight would have cleared.
+    hidePill();
   });
 
   mainWindow.webContents.setWindowOpenHandler((details) => {
@@ -1212,23 +1218,16 @@ const pillRebuildReasons = new Set<string>();
 /** Wake and replug fire several of these at once; rebuild once they settle. */
 const PILL_REBUILD_DEBOUNCE_MS = 1500;
 
-function schedulePillRebuild(
-  reason: string,
-  options: { force?: boolean } = {},
-): void {
+function schedulePillRebuild(reason: string): void {
   pillRebuildReasons.add(reason);
-  if (options.force) {
-    rebuildPillWindow(true);
-    return;
-  }
   if (pillRebuildTimer) clearTimeout(pillRebuildTimer);
   pillRebuildTimer = setTimeout(() => {
     pillRebuildTimer = null;
-    rebuildPillWindow(false);
+    rebuildPillWindow();
   }, PILL_REBUILD_DEBOUNCE_MS);
 }
 
-function rebuildPillWindow(force: boolean): void {
+function rebuildPillWindow(): void {
   const win = mainWindow;
   if (!win || win.isDestroyed()) {
     // Nothing built yet: the next showPill() creates a fresh window anyway.
@@ -1236,7 +1235,7 @@ function rebuildPillWindow(force: boolean): void {
     pillRebuildReasons.clear();
     return;
   }
-  if (!force && (win.isVisible() || pillReadyPromise)) {
+  if (win.isVisible() || pillReadyPromise) {
     // Never pull the pill out from under a dictation; hidePill() retries.
     pillRebuildPending = true;
     return;
