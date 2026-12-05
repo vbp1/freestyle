@@ -9,9 +9,8 @@ import { requestId } from "hono/request-id";
 import { timeout } from "hono/timeout";
 import { WebSocketServer } from "ws";
 import { authMiddleware, setAuthToken } from "./lib/auth.js";
-import { refreshCleanupPromptConfig } from "./lib/editor/prompt-config.js";
 import { formatError } from "./lib/format-error.js";
-import { isTransientCloudError } from "./lib/freestyle-cloud.js";
+import { removeFreestyleCloudModels } from "./lib/freestyle-cloud-defaults.js";
 import {
   startHistoryRetentionSweep,
   stopHistoryRetentionSweep,
@@ -28,17 +27,6 @@ import {
   initServerPlugins,
   plugins,
 } from "./lib/plugins/index.js";
-import { captureException, shutdownPosthog } from "./lib/posthog.js";
-import { pullCloudPreferences } from "./lib/preferences-sync.js";
-import {
-  startSessionKeepAlive,
-  stopSessionKeepAlive,
-} from "./lib/session-keepalive.js";
-import {
-  drainOutbox,
-  startOutboxDrain,
-  stopOutboxDrain,
-} from "./lib/sync-outbox.js";
 import { trustedOriginMiddleware } from "./lib/trusted-origin.js";
 import routes from "./routes";
 
@@ -57,15 +45,11 @@ const TIMEOUT_PREFIXES = [
   "/api/history",
   "/api/models",
   "/api/plugins",
-  "/api/org",
 ];
 
 async function shutdownServer(): Promise<void> {
-  stopSessionKeepAlive();
   stopHistoryRetentionSweep();
-  stopOutboxDrain();
   await disposeServerPlugins().catch(() => {});
-  await shutdownPosthog();
 }
 
 process.on("SIGINT", () => shutdownServer().finally(() => process.exit(0)));
@@ -145,7 +129,6 @@ function createApp() {
           httpLog.error(
             `${c.req.method} ${c.req.path} -> ${err.status}: ${formatError(err)}`,
           );
-          captureException(err);
         }
         const res = err.getResponse();
         // Preserve CORS so the cross-origin renderer can read auth errors.
@@ -153,19 +136,10 @@ function createApp() {
         if (origin) res.headers.set("Access-Control-Allow-Origin", origin);
         return res;
       }
-      // Always log the failure locally so it's visible in dev and captured in
-      // the diagnostics log file — otherwise a 500 only shows as a status code
-      // in the access log with no detail. `captureException` (below) is gated,
-      // but local logging never is.
+      // Keep failure details in the local diagnostic log.
       httpLog.error(
         `${c.req.method} ${c.req.path} -> 500: ${formatError(err)}`,
       );
-      // Transient network faults (e.g. `fetch failed` / ECONNRESET when calling
-      // Freestyle Cloud) and upstream 5xx responses aren't app defects. Every
-      // route already guards its own reporting; guard here too so anything that
-      // escapes to this catch-all still gets a graceful 500 without polluting
-      // error tracking with outages outside our control.
-      if (!isTransientCloudError(err)) captureException(err);
       return c.json({ error: "Internal server error" }, 500);
     })
     .get("/", (c) => c.text("Freestyle API"))
@@ -219,18 +193,7 @@ export async function startServer(
   // anything issues a fetch, so model downloads and cloud/API calls honor it.
   configureNetwork();
 
-  // Warm the cleanup-prompt config from Freestyle Cloud so the latest presets
-  // and tone blocks are in memory before the first dictation. Fire-and-forget:
-  // it never throws and falls back to the bundled copy when offline.
-  void refreshCleanupPromptConfig();
-
-  // Seed local cleanup preferences from the cloud on launch when already signed
-  // in (cross-device sync). No-op when signed out; never throws.
-  void pullCloudPreferences();
-
-  // Flush any preference syncs that were queued while offline in a previous
-  // run. No-op when signed out / nothing pending; never throws.
-  void drainOutbox();
+  removeFreestyleCloudModels();
 
   // Load plugins (built-in + user) before serving. The app dispatches plugin
   // middleware from the live registry per request, so later runtime reloads
@@ -240,14 +203,6 @@ export async function startServer(
   const app = createApp();
 
   startHistoryRetentionSweep();
-
-  // Retry any preference syncs that fail (offline / server down); rows persist
-  // across restarts, so a change made offline eventually reaches the cloud.
-  startOutboxDrain();
-
-  // Keep the Freestyle Cloud session alive by sliding its expiry before the
-  // local token lapses (the cloud issues no refresh token). Fire-and-forget.
-  startSessionKeepAlive();
 
   return new Promise((resolve, reject) => {
     const wss = new WebSocketServer({ noServer: true });
@@ -281,7 +236,6 @@ export {
   resolvePackage,
   uninstallPackage,
 } from "./lib/plugins/installer.js";
-export { captureException, shutdownPosthog } from "./lib/posthog.js";
 export { stopServer as stopWhisperServer } from "./lib/whisper/server.js";
 export {
   activateManagedMlxRuntimeForAppVersion,

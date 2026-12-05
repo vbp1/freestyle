@@ -1,31 +1,10 @@
-import { apiFetch } from "@renderer/lib/api";
-
-/**
- * Report a renderer-side error to the server, which always persists it to the
- * local diagnostic log file and (if telemetry is enabled) forwards it to
- * PostHog. Fire-and-forget — reporting must never interrupt the UI.
- *
- * Only the message, stack, and a small structured `context` are sent. Never
- * pass transcript text, clipboard content, or other PII as context.
- */
 export function reportError(
   error: unknown,
   context?: Record<string, unknown>,
 ): void {
   try {
     const err = error instanceof Error ? error : new Error(String(error));
-    apiFetch("/api/client-error", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        message: err.message || "Unknown error",
-        stack: err.stack,
-        source: "renderer",
-        context,
-      }),
-      // Survive the window navigating/closing right after a crash.
-      keepalive: true,
-    }).catch(() => {});
+    console.error(err, context);
   } catch {
     // Error reporting is best-effort — swallow everything.
   }

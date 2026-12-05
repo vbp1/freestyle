@@ -15,7 +15,6 @@ import {
   useCoachPress,
 } from "@renderer/components/onboarding/coach-strip";
 import { EmailDraft } from "@renderer/components/onboarding/email-draft";
-import { SignInButton, SignInSplit } from "@renderer/components/sign-in-split";
 import { Button } from "@renderer/components/ui/button";
 import {
   Dialog,
@@ -36,15 +35,11 @@ import {
   keyDisplayLabel,
   useHotkeyRecorder,
 } from "@renderer/hooks/use-hotkey-recorder";
-import { capture } from "@renderer/lib/analytics";
 import { getClient } from "@renderer/lib/api";
-import { useCloudAuth } from "@renderer/lib/auth-context";
 import { defaultLanguage } from "@renderer/lib/languages";
 import {
   type AvailableModel,
   buildVoiceItems,
-  FREESTYLE_CLOUD_MODEL_ID,
-  FREESTYLE_CLOUD_PROVIDER_ID,
   type MlxAsrStatus,
   PROVIDER_DISPLAY_NAMES,
   PROVIDER_KEY_URLS,
@@ -52,9 +47,8 @@ import {
   type WhisperStatus,
 } from "@renderer/lib/models";
 import { requestMicAccess, resolveMicStatus } from "@renderer/lib/permissions";
-import { IS_LINUX, IS_MAC, IS_WINDOWS, PLATFORM } from "@renderer/lib/platform";
+import { IS_LINUX, IS_MAC, IS_WINDOWS } from "@renderer/lib/platform";
 import { queryKeys, settingsQueryOptions } from "@renderer/lib/query";
-import { useCloudConfig } from "@renderer/lib/use-cloud-config";
 import { cn, ON_DEVICE_PHRASE } from "@renderer/lib/utils";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -74,11 +68,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { Trans, useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
-import type { CloudUser } from "../../shared/cloud-user";
 import { getDefaultHotkey } from "../../shared/hotkey-defaults";
 import { SETTINGS_KEYS } from "../../shared/settings-keys";
 
-type Step = "permissions" | "cloud" | "language" | "draft";
+type Step = "permissions" | "language" | "draft";
 
 const DEFAULT_HOTKEY =
   (typeof window !== "undefined" && window.api?.defaultHotkey) ||
@@ -114,17 +107,7 @@ function hasActiveDownload(
 export default function OnboardingPage(): React.JSX.Element {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const [step, setStep] = useState<Step>("cloud");
-
-  const {
-    user: cloudUser,
-    loading: cloudLoading,
-    signingIn: cloudSigningIn,
-    error: cloudError,
-    refresh: cloudRefresh,
-    signIn: cloudSignIn,
-  } = useCloudAuth();
-  const prevSignedIn = useRef(false);
+  const [step, setStep] = useState<Step>("permissions");
 
   // Permissions state
   const [micStatus, setMicStatus] = useState<string>("unknown");
@@ -148,8 +131,6 @@ export default function OnboardingPage(): React.JSX.Element {
   });
   const autoPicked = useRef(false);
   const warmed = useRef(false);
-  // Tracks the most recent explicit local pick so cloud users who briefly
-  // selected a different on-device model still download the right one.
   const lastLocalSetupRef = useRef<{
     defId: string;
     engine: "whisper" | "mlx";
@@ -171,16 +152,8 @@ export default function OnboardingPage(): React.JSX.Element {
   // The practice email body, lifted so it survives a step transition (and
   // Back).
   const [draftBody, setDraftBody] = useState("");
-  const draftDictated = useRef(false);
-  const onDraftDictated = useCallback(() => {
-    if (draftDictated.current) return;
-    draftDictated.current = true;
-    capture("onboarding_draft_dictated");
-  }, []);
-
   const handleHotkeyRecorded = useCallback((accelerator: string) => {
     setHotkey(accelerator);
-    capture("onboarding_hotkey_changed", { hotkey: accelerator });
     getClient()
       .api.settings[":key"].$put({
         param: { key: SETTINGS_KEYS.hotkey },
@@ -213,26 +186,6 @@ export default function OnboardingPage(): React.JSX.Element {
     const value = settingsData?.[SETTINGS_KEYS.hotkey];
     if (value) setHotkey(value);
   }, [settingsData]);
-
-  // Analytics: entry + per-step views (drives the drop-off funnel).
-  const started = useRef(false);
-  useEffect(() => {
-    if (!started.current) {
-      started.current = true;
-      capture("onboarding_started", {
-        platform: PLATFORM,
-      });
-    }
-    capture("onboarding_step_viewed", { step });
-  }, [step]);
-
-  // Analytics: fire once each permission flips to granted.
-  useEffect(() => {
-    if (micStatus === "granted") capture("onboarding_mic_granted");
-  }, [micStatus]);
-  useEffect(() => {
-    if (accessibilityStatus) capture("onboarding_accessibility_granted");
-  }, [accessibilityStatus]);
 
   // Load models + keys
   useEffect(() => {
@@ -293,21 +246,16 @@ export default function OnboardingPage(): React.JSX.Element {
   const mlxResolved = !IS_MAC || mlxQuery.isFetched;
 
   const requestMic = useCallback(async () => {
-    capture("onboarding_mic_permission_clicked", { action: "allow" });
     const status = await requestMicAccess();
     if (status) setMicStatus(status);
   }, []);
 
   const recheckLinuxSetup = useCallback(async () => {
-    capture("onboarding_linux_setup_rechecked");
     const setup = await window.api?.checkLinuxSetup();
     if (setup) setLinuxSetup(setup);
   }, []);
 
   const openMicSettings = useCallback(() => {
-    capture("onboarding_mic_permission_clicked", {
-      action: "open_settings",
-    });
     window.api?.openMicSettings();
     const interval = setInterval(async () => {
       const mic = await window.api?.checkMicPermission();
@@ -320,7 +268,6 @@ export default function OnboardingPage(): React.JSX.Element {
   }, []);
 
   const openAccessibility = useCallback(() => {
-    capture("onboarding_accessibility_clicked");
     window.api?.openAccessibilitySettings();
     const interval = setInterval(async () => {
       const ok = await window.api?.checkAccessibilityPermission();
@@ -346,51 +293,10 @@ export default function OnboardingPage(): React.JSX.Element {
         },
       })
       .catch(() => {});
-    capture("onboarding_model_completed", {
-      model_id: model.model_id,
-      kind: "cloud",
-      provider: model.provider_id,
-      source: "selector",
-    });
   }, []);
-
-  const commitFreestyleCloudDefault = useCallback(() => {
-    const model = available.find(
-      (m) =>
-        m.provider_id === FREESTYLE_CLOUD_PROVIDER_ID && m.type === "voice",
-    );
-    if (model) {
-      setSelectedModel(model);
-      setSelectedWhisperDefId(null);
-      setSelectedMlxDefId(null);
-    }
-    const modelId = model?.model_id ?? FREESTYLE_CLOUD_MODEL_ID;
-    const modelName = model?.model_name ?? "Freestyle Transcribe";
-    getClient()
-      .api.models.configured.$post({
-        json: {
-          provider: FREESTYLE_CLOUD_PROVIDER_ID,
-          model_id: modelId,
-          model_name: modelName,
-          type: "voice",
-          is_default: true,
-        },
-      })
-      .catch(() => {});
-    capture("onboarding_cloud_default_set", { model_id: modelId });
-  }, [available]);
 
   const selectCloudModel = useCallback(
     (model: AvailableModel) => {
-      if (model.provider_id === FREESTYLE_CLOUD_PROVIDER_ID) {
-        void (async () => {
-          const user = cloudUser ? await cloudRefresh() : await cloudSignIn();
-          if (!user) return;
-          commitFreestyleCloudDefault();
-          setShowSelector(false);
-        })();
-        return;
-      }
       setSelectedModel(model);
       setSelectedWhisperDefId(null);
       setSelectedMlxDefId(null);
@@ -402,38 +308,22 @@ export default function OnboardingPage(): React.JSX.Element {
         apiKeyForm.reset({ provider: model.provider_id, key: "" });
       }
     },
-    [
-      apiKeys,
-      apiKeyForm,
-      commitCloudModel,
-      cloudUser,
-      cloudRefresh,
-      cloudSignIn,
-      commitFreestyleCloudDefault,
-    ],
+    [apiKeys, apiKeyForm, commitCloudModel],
   );
 
   const selectLocalModel = useCallback(
-    (
-      defId: string,
-      name: string,
-      engine?: "whisper" | "mlx",
-      source: "auto" | "selector" = "selector",
-      makeDefault = true,
-    ) => {
-      if (makeDefault) {
-        if (engine === "mlx") {
-          setSelectedMlxDefId(defId);
-          setSelectedWhisperDefId(null);
-        } else if (engine === "whisper") {
-          setSelectedWhisperDefId(defId);
-          setSelectedMlxDefId(null);
-        }
-        if (engine) {
-          lastLocalSetupRef.current = { defId, engine };
-        }
-        setSelectedModel(null);
+    (defId: string, name: string, engine?: "whisper" | "mlx") => {
+      if (engine === "mlx") {
+        setSelectedMlxDefId(defId);
+        setSelectedWhisperDefId(null);
+      } else if (engine === "whisper") {
+        setSelectedWhisperDefId(defId);
+        setSelectedMlxDefId(null);
       }
+      if (engine) {
+        lastLocalSetupRef.current = { defId, engine };
+      }
+      setSelectedModel(null);
       const provider = engine === "mlx" ? "local-mlx" : "local-whisper";
       getClient()
         .api.models.configured.$post({
@@ -442,20 +332,10 @@ export default function OnboardingPage(): React.JSX.Element {
             model_id: `${provider}/${defId}`,
             model_name: name,
             type: "voice",
-            is_default: makeDefault,
+            is_default: true,
           },
         })
         .catch(() => {});
-      if (makeDefault) {
-        // The funnel's model-step event: with auto-setup this fires for every
-        // user; `source` separates the silent default from explicit picks.
-        capture("onboarding_model_completed", {
-          model_id: `${provider}/${defId}`,
-          kind: "local",
-          provider,
-          source,
-        });
-      }
     },
     [],
   );
@@ -503,7 +383,6 @@ export default function OnboardingPage(): React.JSX.Element {
     selectedWhisperModelId: selectedWhisperDefId ?? undefined,
     selectedMlxModelId: selectedMlxDefId ?? undefined,
     keyProviders: apiKeys,
-    cloudSignedIn: !!cloudUser,
   });
 
   // Resolve the opinionated recommendation: Qwen3 on-device when MLX can run,
@@ -517,58 +396,22 @@ export default function OnboardingPage(): React.JSX.Element {
   const recommended: VoiceItem | undefined =
     mlxQwen && mlxStatus?.canRun ? mlxQwen : (whisperBase ?? mlxQwen);
 
-  // Auto-setup: once the MLX capability check and cloud session both settle,
-  // commit a default local model. Signed in → Freestyle Cloud is the default
-  // and the on-device fallback downloads silently in the background. Signed
-  // out → the on-device model is the default; download starts from the
-  // setup panel when the user taps Download.
+  // Set the recommended local model after the capability check.
   useEffect(() => {
     if (
       autoPicked.current ||
-      cloudLoading ||
       !mlxResolved ||
       !recommended?.defId ||
       !recommended.localEngine
     )
       return;
     autoPicked.current = true;
-    lastLocalSetupRef.current = {
-      defId: recommended.defId,
-      engine: recommended.localEngine,
-    };
     selectLocalModel(
       recommended.defId,
       recommended.name,
       recommended.localEngine,
-      "auto",
-      !cloudUser,
     );
-    if (cloudUser) {
-      commitFreestyleCloudDefault();
-      if (recommended.status === "not_downloaded" && !window.api?.isE2E) {
-        capture("onboarding_model_auto_setup", {
-          model_id: recommended.modelId,
-        });
-        downloadLocalModel(recommended.defId, recommended.localEngine);
-      }
-    }
-  }, [
-    recommended,
-    selectLocalModel,
-    mlxResolved,
-    downloadLocalModel,
-    cloudLoading,
-    cloudUser,
-    commitFreestyleCloudDefault,
-  ]);
-
-  useEffect(() => {
-    const signedIn = !!cloudUser;
-    if (signedIn && !prevSignedIn.current && autoPicked.current) {
-      commitFreestyleCloudDefault();
-    }
-    prevSignedIn.current = signedIn;
-  }, [cloudUser, commitFreestyleCloudDefault]);
+  }, [recommended, selectLocalModel, mlxResolved]);
 
   // Pre-warm the local engine the moment its download lands, so the first
   // dictation in the tutorial is fast.
@@ -599,34 +442,6 @@ export default function OnboardingPage(): React.JSX.Element {
   // back to the recommendation before the user has touched anything.
   const chosen = allVoiceItems.find((v) => v.selected) ?? recommended;
 
-  // Analytics: detect the chosen local model's download finishing or failing.
-  const chosenStatus = chosen?.kind === "local" ? chosen.status : undefined;
-  const chosenModelId = chosen?.modelId;
-  const prevDownload = useRef<{ id?: string; status?: string }>({});
-  useEffect(() => {
-    const prev = prevDownload.current;
-    prevDownload.current = { id: chosenModelId, status: chosenStatus };
-    // Only count transitions for the *same* model (not a re-selection).
-    if (
-      prev.id !== chosenModelId ||
-      !prev.status ||
-      prev.status === chosenStatus
-    )
-      return;
-    if (
-      chosenStatus === "ready" &&
-      (prev.status === "downloading" || prev.status === "verifying")
-    ) {
-      capture("onboarding_model_download_completed", {
-        model_id: chosenModelId,
-      });
-    } else if (chosenStatus === "error") {
-      capture("onboarding_model_download_failed", {
-        model_id: chosenModelId,
-      });
-    }
-  }, [chosenStatus, chosenModelId]);
-
   // Persist the language list (the transcribe path reads it per request).
   const persistLanguages = useCallback((next: string[]) => {
     getClient()
@@ -643,7 +458,6 @@ export default function OnboardingPage(): React.JSX.Element {
         const next = prev.includes(code)
           ? prev.filter((c) => c !== code)
           : normalizeLanguageList([...prev, code]);
-        capture("onboarding_language_changed", { languages: next });
         persistLanguages(next);
         return next;
       });
@@ -653,7 +467,6 @@ export default function OnboardingPage(): React.JSX.Element {
 
   const clearLanguages = useCallback(() => {
     setLanguages([]);
-    capture("onboarding_language_changed", { languages: [] });
     persistLanguages([]);
   }, [persistLanguages]);
 
@@ -668,13 +481,11 @@ export default function OnboardingPage(): React.JSX.Element {
       .api.keys.$post({ json: { provider, key: key.trim() } })
       .catch(() => {});
     setApiKeys((prev) => new Set([...prev, provider]));
-    capture("onboarding_cloud_key_saved", { provider });
     if (selectedModel) commitCloudModel(selectedModel);
     return true;
   }, [apiKeyForm, selectedModel, commitCloudModel]);
 
   const finishSetup = useCallback(() => {
-    capture("onboarding_completed");
     window.api?.setOnboardingComplete();
     navigate("/today", { replace: true });
   }, [navigate]);
@@ -695,7 +506,6 @@ export default function OnboardingPage(): React.JSX.Element {
     }
     return recommended;
   })();
-  const showLocalSetupPanel = !cloudUser;
   const mustHaveLocalReady = chosen?.kind === "local" && !chosenReady;
   const localSetupActive =
     localSetupModel?.kind === "local" &&
@@ -705,18 +515,11 @@ export default function OnboardingPage(): React.JSX.Element {
 
   const startLocalDownload = useCallback(() => {
     if (!localSetupModel?.defId || window.api?.isE2E) return;
-    capture("onboarding_model_download_started", {
-      model_id: localSetupModel.modelId,
-    });
     downloadLocalModel(localSetupModel.defId, localSetupModel.localEngine);
   }, [localSetupModel, downloadLocalModel]);
 
   const retryLocalDownload = useCallback(() => {
     if (!localSetupModel?.defId || window.api?.isE2E) return;
-    capture("onboarding_model_download_started", {
-      model_id: localSetupModel.modelId,
-      retry: true,
-    });
     downloadLocalModel(localSetupModel.defId, localSetupModel.localEngine);
   }, [localSetupModel, downloadLocalModel]);
 
@@ -727,115 +530,73 @@ export default function OnboardingPage(): React.JSX.Element {
         style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
       />
 
-      {step === "cloud" ? (
-        <CloudStep
-          user={cloudUser}
-          signingIn={cloudSigningIn}
-          error={cloudError}
-          onSignIn={() => {
-            capture("onboarding_cloud_signin_clicked");
-            void cloudSignIn().then((u) => {
-              if (u) capture("onboarding_cloud_signin_succeeded");
-            });
-          }}
-          onContinue={() => {
-            capture("onboarding_cloud_step_completed", {
-              signed_in: true,
-              skipped: false,
-            });
-            setStep("permissions");
-          }}
-          onSkip={() => {
-            capture("onboarding_cloud_step_completed", {
-              signed_in: false,
-              skipped: true,
-            });
-            setStep("permissions");
-          }}
-        />
-      ) : (
-        <div
-          className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-auto px-6 py-8"
-          style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-        >
-          {step === "permissions" && (
-            <PermissionsStep
-              micStatus={micStatus}
-              accessibilityStatus={accessibilityStatus}
-              linuxSetup={linuxSetup}
-              onRequestMic={requestMic}
-              onOpenMicSettings={openMicSettings}
-              onOpenAccessibility={openAccessibility}
-              onRecheckLinuxSetup={recheckLinuxSetup}
-              onBack={() => {
-                capture("onboarding_permissions_back_clicked");
-                setStep("cloud");
-              }}
-              onContinue={() => {
-                capture("onboarding_permissions_completed");
-                setStep("language");
-              }}
-            />
-          )}
+      <div
+        className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-auto px-6 py-8"
+        style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+      >
+        {step === "permissions" && (
+          <PermissionsStep
+            micStatus={micStatus}
+            accessibilityStatus={accessibilityStatus}
+            linuxSetup={linuxSetup}
+            onRequestMic={requestMic}
+            onOpenMicSettings={openMicSettings}
+            onOpenAccessibility={openAccessibility}
+            onRecheckLinuxSetup={recheckLinuxSetup}
+            onContinue={() => {
+              setStep("language");
+            }}
+          />
+        )}
 
-          {step === "language" && (
-            <LanguageStep
-              languages={languages}
-              onToggle={toggleLanguage}
-              onClear={clearLanguages}
-              localModel={showLocalSetupPanel ? localSetupModel : undefined}
-              onDownloadLocal={startLocalDownload}
-              onRetryLocal={retryLocalDownload}
-              onBack={() => {
-                capture("onboarding_language_back_clicked");
-                setStep("permissions");
-              }}
-              onContinue={() => {
-                // Persist even when the pre-selected locale was never toggled.
-                persistLanguages(languages);
-                capture("onboarding_language_completed", { languages });
-                setStep("draft");
-              }}
-            />
-          )}
+        {step === "language" && (
+          <LanguageStep
+            languages={languages}
+            onToggle={toggleLanguage}
+            onClear={clearLanguages}
+            localModel={localSetupModel}
+            onDownloadLocal={startLocalDownload}
+            onRetryLocal={retryLocalDownload}
+            onBack={() => {
+              setStep("permissions");
+            }}
+            onContinue={() => {
+              // Persist even when the pre-selected locale was never toggled.
+              persistLanguages(languages);
+              setStep("draft");
+            }}
+          />
+        )}
 
-          {step === "draft" && (
-            <DraftStep
-              hotkey={hotkey}
-              onHotkeyRecorded={handleHotkeyRecorded}
-              modelReady={chosenReady}
-              localModel={showLocalSetupPanel ? localSetupModel : undefined}
-              onDownloadLocal={startLocalDownload}
-              onRetryLocal={retryLocalDownload}
-              canContinue={!mustHaveLocalReady || !!window.api?.isE2E}
-              continueBlockedReason={
-                mustHaveLocalReady
-                  ? localSetupActive
-                    ? "downloading"
-                    : "notReady"
-                  : null
-              }
-              body={draftBody}
-              onBodyChange={setDraftBody}
-              onDraftDictated={onDraftDictated}
-              onDictation={() => capture("onboarding_dictation_tried")}
-              onBack={() => {
-                capture("onboarding_tutorial_back_clicked");
-                setStep("language");
-              }}
-              onContinue={finishSetup}
-            />
-          )}
-        </div>
-      )}
+        {step === "draft" && (
+          <DraftStep
+            hotkey={hotkey}
+            onHotkeyRecorded={handleHotkeyRecorded}
+            localModel={localSetupModel}
+            onDownloadLocal={startLocalDownload}
+            onRetryLocal={retryLocalDownload}
+            canContinue={!mustHaveLocalReady || !!window.api?.isE2E}
+            continueBlockedReason={
+              mustHaveLocalReady
+                ? localSetupActive
+                  ? "downloading"
+                  : "notReady"
+                : null
+            }
+            body={draftBody}
+            onBodyChange={setDraftBody}
+            onBack={() => {
+              setStep("language");
+            }}
+            onContinue={finishSetup}
+          />
+        )}
+      </div>
 
       {showSelector && (
         <ModelSelectorOverlay
           source={selectorSource}
           onSourceChange={(s) => {
-            capture("onboarding_model_selector_source_changed", {
-              source: s,
-            });
             setSelectorSource(s);
           }}
           voiceItems={allVoiceItems}
@@ -883,7 +644,6 @@ function PermissionsStep({
   onOpenMicSettings,
   onOpenAccessibility,
   onRecheckLinuxSetup,
-  onBack,
   onContinue,
 }: {
   micStatus: string;
@@ -893,7 +653,6 @@ function PermissionsStep({
   onOpenMicSettings: () => void;
   onOpenAccessibility: () => void;
   onRecheckLinuxSetup: () => void;
-  onBack: () => void;
   onContinue: () => void;
 }): React.JSX.Element {
   const { t } = useTranslation();
@@ -996,10 +755,7 @@ function PermissionsStep({
           )}
       </div>
 
-      <div className="mt-7 flex items-center justify-between gap-3.5">
-        <Button variant="outline" onClick={onBack}>
-          {t("common.back")}
-        </Button>
+      <div className="mt-7 flex items-center justify-end gap-3.5">
         <div className="flex items-center gap-3.5">
           {!allGranted && (
             <span className="mono text-muted-foreground text-[10.5px] tracking-[0.1em] uppercase">
@@ -1082,84 +838,6 @@ function PermButton({
 }
 
 // ---------------------------------------------------------------------------
-// Step 1 — Welcome + Freestyle Cloud sign-in (optional, skippable)
-// ---------------------------------------------------------------------------
-function CloudStep({
-  user,
-  signingIn,
-  error,
-  onSignIn,
-  onContinue,
-  onSkip,
-}: {
-  user: CloudUser | null;
-  signingIn: boolean;
-  error: string | null;
-  onSignIn: () => void;
-  onContinue: () => void;
-  onSkip: () => void;
-}): React.JSX.Element {
-  return (
-    <SignInSplit
-      titlePrefix="Welcome to "
-      subtitle="Intelligence at your cursor"
-      error={error}
-      footer={
-        !user &&
-        // Skipping sign-in is a local-development/E2E affordance only — in
-        // production the browser sign-in is the sole way past this step.
-        (import.meta.env.DEV || window.api?.isE2E) && (
-          <div className="mt-3">
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={onSkip}
-              disabled={signingIn}
-              className="text-muted-foreground -ml-2 h-auto px-2 py-1 text-[12px]"
-            >
-              Skip for now (dev)
-            </Button>
-          </div>
-        )
-      }
-    >
-      {user ? (
-        <>
-          <div className="border-border bg-card mt-9 flex w-full items-center gap-3 rounded-[12px] border p-4 text-left">
-            {user.image ? (
-              <img
-                src={user.image}
-                alt=""
-                className="size-9 shrink-0 rounded-full object-cover"
-              />
-            ) : (
-              <div className="bg-accent border-primary/20 flex size-9 shrink-0 items-center justify-center rounded-full border">
-                <Check className="text-accent-foreground size-4" />
-              </div>
-            )}
-            <div className="min-w-0 flex-1 leading-tight">
-              <div className="text-foreground truncate text-[14px] font-medium">
-                {user.name || user.email}
-              </div>
-              <div className="text-muted-foreground truncate text-[12px]">
-                {user.name ? `Signed in · ${user.email}` : "Signed in"}
-              </div>
-            </div>
-            <Check className="text-accent-foreground size-4 shrink-0" />
-          </div>
-          <Button variant="ink" onClick={onContinue} className="mt-5 w-full">
-            Continue
-            <ArrowRight data-icon="inline-end" />
-          </Button>
-        </>
-      ) : (
-        <SignInButton signingIn={signingIn} onClick={onSignIn} />
-      )}
-    </SignInSplit>
-  );
-}
-
-// ---------------------------------------------------------------------------
 // Step 3 — Language (the model sets itself up in the background)
 // ---------------------------------------------------------------------------
 function LanguageStep({
@@ -1182,9 +860,7 @@ function LanguageStep({
   onContinue: () => void;
 }): React.JSX.Element {
   const { t } = useTranslation();
-  const { user } = useCloudAuth();
-  const { data: cloudConfig } = useCloudConfig(!!user);
-  const options = useLanguageOptions(cloudConfig?.suggestedLanguages);
+  const options = useLanguageOptions();
   const [showAll, setShowAll] = useState(false);
 
   const selectedSet = useMemo(() => new Set(languages), [languages]);
@@ -1342,22 +1018,10 @@ function ModelSelectorOverlay({
   // Pick a cloud model: commit immediately when its key is already stored,
   // otherwise move into the focused key-entry view.
   const handleSelectCloud = (model: AvailableModel) => {
-    capture("onboarding_model_selected", {
-      model_id: model.model_id,
-      kind: "cloud",
-      provider: model.provider_id,
-      from: "selector",
-    });
     onSelectCloud(model);
     if (keyProviders.has(model.provider_id)) {
       onClose();
-    } else if (model.provider_id === FREESTYLE_CLOUD_PROVIDER_ID) {
-      // Keep the selector open while the account flow runs; close only after
-      // cloudUser updates and the selected model becomes ready.
     } else {
-      capture("onboarding_cloud_key_entry_viewed", {
-        provider: model.provider_id,
-      });
       setView("key");
     }
   };
@@ -1368,12 +1032,6 @@ function ModelSelectorOverlay({
     name: string,
     engine?: "whisper" | "mlx",
   ) => {
-    capture("onboarding_model_selected", {
-      model_id: `${engine === "mlx" ? "local-mlx" : "local-whisper"}/${defId}`,
-      kind: "local",
-      provider: engine === "mlx" ? "local-mlx" : "local-whisper",
-      from: "selector",
-    });
     onSelectLocal(defId, name, engine);
     onClose();
   };
@@ -1611,11 +1269,9 @@ function StepHeading({ title }: { title: string }): React.JSX.Element {
 function HotkeyRebindControl({
   hotkey,
   onRecorded,
-  onStartRecording,
 }: {
   hotkey: string;
   onRecorded: (accelerator: string) => void;
-  onStartRecording?: () => void;
 }): React.JSX.Element {
   const { t } = useTranslation();
   const {
@@ -1643,7 +1299,6 @@ function HotkeyRebindControl({
           <Button
             variant="outline"
             onClick={() => {
-              onStartRecording?.();
               startRecording();
             }}
             className="bg-card hover:bg-secondary h-auto gap-3 rounded-[10px] px-3.5 py-2.5"
@@ -1685,7 +1340,6 @@ function HotkeyRebindControl({
 function DraftStep({
   hotkey,
   onHotkeyRecorded,
-  modelReady,
   localModel,
   onDownloadLocal,
   onRetryLocal,
@@ -1693,14 +1347,11 @@ function DraftStep({
   continueBlockedReason,
   body,
   onBodyChange,
-  onDraftDictated,
-  onDictation,
   onBack,
   onContinue,
 }: {
   hotkey: string;
   onHotkeyRecorded: (accelerator: string) => void;
-  modelReady: boolean;
   localModel: VoiceItem | undefined;
   onDownloadLocal: () => void;
   onRetryLocal: () => void;
@@ -1708,37 +1359,11 @@ function DraftStep({
   continueBlockedReason: "downloading" | "notReady" | null;
   body: string;
   onBodyChange: (text: string) => void;
-  onDraftDictated: () => void;
-  onDictation: () => void;
   onBack: () => void;
   onContinue: () => void;
 }): React.JSX.Element {
   const { t } = useTranslation();
-  const onDictationRef = useRef(onDictation);
-  onDictationRef.current = onDictation;
-  const { phase, getLiveLevel } = useCoachPress({
-    onDown: () => {
-      if (modelReady) onDictationRef.current();
-    },
-  });
-
-  // A dictation counts as such only when the paste is corroborated by the
-  // pill's transcription:done ping — manual typing still enables Continue,
-  // it just isn't counted as a dictation.
-  const bodyRef = useRef(body);
-  bodyRef.current = body;
-  const transcribedRef = useRef(false);
-  const onDraftDictatedRef = useRef(onDraftDictated);
-  onDraftDictatedRef.current = onDraftDictated;
-  useEffect(() => {
-    return window.api?.onTranscriptionDone(() => {
-      transcribedRef.current = true;
-      if (bodyRef.current.trim()) onDraftDictatedRef.current();
-    });
-  }, []);
-  useEffect(() => {
-    if (body.trim() && transcribedRef.current) onDraftDictatedRef.current();
-  }, [body]);
+  const { phase, getLiveLevel } = useCoachPress();
 
   const statusLabel =
     phase === "pressed"
@@ -1776,11 +1401,7 @@ function DraftStep({
         </div>
       </div>
 
-      <HotkeyRebindControl
-        hotkey={hotkey}
-        onRecorded={onHotkeyRecorded}
-        onStartRecording={() => capture("onboarding_hotkey_change_started")}
-      />
+      <HotkeyRebindControl hotkey={hotkey} onRecorded={onHotkeyRecorded} />
 
       <div className="mt-7 flex items-center justify-between">
         <Button variant="outline" onClick={onBack}>

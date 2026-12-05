@@ -17,7 +17,7 @@ import { useTranslation } from "react-i18next";
 // The body is an UNCONTROLLED contenteditable: dictation
 // mutate it through real OS-level pastes (including inline images), so React
 // never writes it back after the one-time hydration — `onInput` only syncs
-// the text out for gating/analytics.
+// the text out for gating.
 // ---------------------------------------------------------------------------
 
 const GMAIL_FONT = "'Google Sans', Roboto, 'Helvetica Neue', Arial, sans-serif";

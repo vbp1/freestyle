@@ -1,5 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
+import { getDb } from "../src/lib/db.js";
+import { removeFreestyleCloudModels } from "../src/lib/freestyle-cloud-defaults.js";
 import { initSchema } from "../src/lib/schema.js";
 
 let db: DatabaseSync | null = null;
@@ -7,6 +9,24 @@ let db: DatabaseSync | null = null;
 afterEach(() => {
   db?.close();
   db = null;
+});
+
+it("retires Freestyle Cloud and keeps configured local and API-key models", () => {
+  const instance = getDb();
+  insertModel(instance, "freestyle-cloud", "freestyle-cloud/stt", "voice", 1);
+  insertModel(instance, "local-whisper", "local-whisper/small", "voice", 0);
+  insertModel(instance, "groq", "groq/custom", "llm", 1);
+
+  removeFreestyleCloudModels();
+  removeFreestyleCloudModels();
+
+  const models = instance
+    .prepare("SELECT provider, is_default FROM model_configs ORDER BY provider")
+    .all();
+  expect(models).toEqual([
+    { provider: "groq", is_default: 1 },
+    { provider: "local-whisper", is_default: 1 },
+  ]);
 });
 
 function createV13Db(): DatabaseSync {

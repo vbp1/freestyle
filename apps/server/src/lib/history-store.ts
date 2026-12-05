@@ -1,7 +1,7 @@
+import { createAppLogger } from "@freestyle-voice/utils";
 import { parseRetentionDays } from "@freestyle-voice/validations";
 import { getDb, readSetting } from "./db.js";
 import { countFixes } from "./fixes.js";
-import { capture, captureException } from "./posthog.js";
 
 export const HISTORY_PAUSED_SETTING_KEY = "history_paused";
 export const HISTORY_RETENTION_SETTING_KEY = "history_retention_days";
@@ -44,14 +44,10 @@ export function purgeExpiredHistory(): number {
     .run(`-${days} days`);
 
   const deleted = Number(result.changes);
-  if (deleted > 0) {
-    capture("history expired entries purged", {
-      deleted_count: deleted,
-      retention_days: days,
-    });
-  }
   return deleted;
 }
+
+const log = createAppLogger("history");
 
 let retentionSweepTimer: NodeJS.Timeout | null = null;
 
@@ -62,7 +58,7 @@ export function startHistoryRetentionSweep(): void {
     try {
       purgeExpiredHistory();
     } catch (err) {
-      captureException(err);
+      log.error(String(err));
     }
   };
 

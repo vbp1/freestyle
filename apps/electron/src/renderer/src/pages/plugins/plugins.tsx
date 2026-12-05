@@ -9,21 +9,14 @@ import {
   DropdownMenuTrigger,
 } from "@renderer/components/ui/dropdown-menu";
 import { Input } from "@renderer/components/ui/input";
-import { SegmentedControl } from "@renderer/components/ui/segmented-control";
-import { usePersistentState } from "@renderer/hooks/use-persistent-state";
 import {
-  getPluginCatalog,
   installPlugin,
   listPlugins,
   setPluginEnabled,
   uninstallPlugin,
 } from "@renderer/lib/plugins-api";
 import { queryKeys } from "@renderer/lib/query";
-import type {
-  PluginCatalogEntry,
-  PluginInfo,
-  PluginUpdateResult,
-} from "@shared/plugins";
+import type { PluginInfo, PluginUpdateResult } from "@shared/plugins";
 import {
   keepPreviousData,
   useQuery,
@@ -40,18 +33,8 @@ import {
 } from "./helpers";
 import { PluginsLoadingSkeleton } from "./plugin-skeletons";
 
-type Tab = "browse" | "installed";
-
-const isTab = (value: string): value is Tab =>
-  value === "browse" || value === "installed";
-
 export default function PluginsPage(): React.JSX.Element {
   const { t } = useTranslation();
-  const [tab, setTab] = usePersistentState<Tab>(
-    "plugins.activeTab",
-    "browse",
-    isTab,
-  );
   const [query, setQuery] = useState("");
   const queryClient = useQueryClient();
 
@@ -87,15 +70,6 @@ export default function PluginsPage(): React.JSX.Element {
         </header>
 
         <div className="mb-5 flex items-center gap-3">
-          <SegmentedControl
-            value={tab}
-            onValueChange={(v) => setTab(v as Tab)}
-            className="w-fit"
-            options={[
-              { value: "browse", label: t("plugins.tabs.browse") },
-              { value: "installed", label: t("plugins.tabs.installed") },
-            ]}
-          />
           <div className="relative max-w-[280px] flex-1">
             <Search className="text-muted-foreground/70 pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2" />
             <Input
@@ -109,22 +83,13 @@ export default function PluginsPage(): React.JSX.Element {
           </div>
         </div>
 
-        {tab === "browse" ? (
-          <BrowseTab
-            installed={plugins}
-            query={query}
-            onChange={setPlugins}
-            updates={updatesMap}
-          />
-        ) : (
-          <InstalledTab
-            loading={loading}
-            plugins={plugins}
-            query={query}
-            onChange={setPlugins}
-            updates={updatesMap}
-          />
-        )}
+        <InstalledTab
+          loading={loading}
+          plugins={plugins}
+          query={query}
+          onChange={setPlugins}
+          updates={updatesMap}
+        />
       </div>
     </div>
   );
@@ -368,141 +333,5 @@ function PluginCard({
         </DropdownMenu>
       </div>
     </button>
-  );
-}
-
-function BrowseTab({
-  installed,
-  query,
-  onChange,
-  updates,
-}: {
-  installed: PluginInfo[];
-  query: string;
-  onChange: (plugins: PluginInfo[]) => void;
-  updates?: Map<string, PluginUpdateResult>;
-}): React.JSX.Element {
-  const { t } = useTranslation();
-
-  const { data: catalog, isError: error } = useQuery({
-    queryKey: queryKeys.pluginCatalog,
-    queryFn: () => getPluginCatalog(),
-    placeholderData: keepPreviousData,
-    retry: 1,
-  });
-
-  const installedBySpecifier = useMemo(
-    () => new Map(installed.map((p) => [p.specifier, p])),
-    [installed],
-  );
-
-  const filtered = useMemo(
-    () =>
-      (catalog ?? []).filter((e) =>
-        matchesQuery(query, [e.title, e.description, e.npmName, e.author]),
-      ),
-    [catalog, query],
-  );
-
-  if (error) {
-    return (
-      <p className="text-muted-foreground py-10 text-center text-sm">
-        {t("plugins.browse.error")}
-      </p>
-    );
-  }
-  if (!catalog) {
-    return <PluginsLoadingSkeleton />;
-  }
-  if (filtered.length === 0) {
-    return (
-      <p className="text-muted-foreground py-10 text-center text-sm">
-        {t("plugins.noResults")}
-      </p>
-    );
-  }
-  return (
-    <div className="flex flex-col gap-3">
-      {filtered.map((entry) => {
-        // If a catalog plugin is already installed, render the full installed
-        // card so it can be opened/used directly — not just an "Installed" pill.
-        const installedPlugin = installedBySpecifier.get(entry.npmName);
-        return installedPlugin ? (
-          <PluginCard
-            key={entry.npmName}
-            plugin={installedPlugin}
-            onChange={onChange}
-            update={updates?.get(installedPlugin.specifier)}
-          />
-        ) : (
-          <CatalogCard key={entry.npmName} entry={entry} onChange={onChange} />
-        );
-      })}
-    </div>
-  );
-}
-
-function CatalogCard({
-  entry,
-  onChange,
-}: {
-  entry: PluginCatalogEntry;
-  onChange: (plugins: PluginInfo[]) => void;
-}): React.JSX.Element {
-  const { t } = useTranslation();
-  const Icon = resolvePluginIcon(entry.icon);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const install = async (): Promise<void> => {
-    setBusy(true);
-    setError(null);
-    try {
-      onChange(await installPlugin(entry.npmName));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="border-border bg-card flex w-full items-center gap-4 rounded-[14px] border p-5">
-      <div className="border-border bg-secondary flex size-11 shrink-0 items-center justify-center rounded-[10px] border">
-        <Icon className="text-primary size-5" strokeWidth={1.7} />
-      </div>
-
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
-          <span className="text-foreground truncate text-[14.5px] font-medium">
-            {entry.title}
-          </span>
-          {entry.author ? (
-            <span className="mono text-muted-foreground text-[10px]">
-              {entry.author}
-            </span>
-          ) : null}
-        </div>
-        <p className="text-muted-foreground mt-0.5 line-clamp-1 text-[13px]">
-          {entry.description}
-        </p>
-        {error ? (
-          <p className="text-destructive mt-1 line-clamp-2 text-[12px]">
-            {error}
-          </p>
-        ) : null}
-      </div>
-
-      <div className="flex shrink-0 items-center gap-2">
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={busy}
-          onClick={() => void install()}
-        >
-          {busy ? t("plugins.installing") : t("plugins.install")}
-        </Button>
-      </div>
-    </div>
   );
 }

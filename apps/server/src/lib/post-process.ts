@@ -27,15 +27,8 @@ import {
 } from "../routes/models.js";
 import { getDb, readSetting, readSettings } from "./db.js";
 import { applyDictionaryReplacements } from "./dictionary-replacements.js";
-import { ensureCleanupPromptConfigFresh } from "./editor/prompt-config.js";
 import { buildRewritePrompt } from "./editor/prompts.js";
 import { getRewritePromptContext } from "./editor/rewrite-context.js";
-import {
-  FREESTYLE_CLOUD_PROVIDER_ID,
-  FreestyleCloudAuthError,
-  isTransientCloudError,
-  postProcessWithFreestyleCloud,
-} from "./freestyle-cloud.js";
 import { getLlmProvider } from "./llm/registry.js";
 import {
   FreestyleEventType,
@@ -44,9 +37,7 @@ import {
   plugins,
 } from "./plugins/index.js";
 import { createHookApi } from "./plugins/pipeline.js";
-import { capture, captureException } from "./posthog.js";
 import { createChatModel, getDefaultModels } from "./providers.js";
-import { getSessionToken } from "./sessions.js";
 
 const log = createAppLogger("post-process");
 
@@ -63,7 +54,7 @@ export interface PostProcessResult {
   outputTokens: number;
   costUsd: number;
   timings?: PostProcessTimings;
-  /** The resolved tone routing destination for analytics. */
+  /** The resolved tone routing destination for the result. */
   destination?: string;
 }
 
@@ -209,14 +200,7 @@ export async function postProcess(
   appContext: string | null,
   options: PostProcessOptions = {},
 ): Promise<PostProcessResult> {
-  // Opportunistically refresh the cleanup-prompt config if the cached copy has
-  // aged past its TTL. Fire-and-forget: the current dictation uses whatever is
-  // already in memory (fresh, stale, or bundled); this only warms the next one.
-  void ensureCleanupPromptConfigFresh();
-
   const normalizedRawText = sanitizeTranscriptText(rawText);
-  const source = options.source ?? "batch";
-  const ppStart = Date.now();
   const effectiveAppContext = resolveAppContextForCleanup(appContext);
   const parsedContext = parseAppContext(effectiveAppContext);
   const defaults = getDefaultModels();
@@ -226,8 +210,6 @@ export async function postProcess(
   let llmProvider: string | null = null;
   let llmModel: string | null = null;
   let costUsd = 0;
-  // Resolve tone-routing destination for analytics — computed once here so all
-  // branches (cloud, local-LLM, no-cleanup) can include it in capture calls.
   const { destination: resolvedDestination } = getRewritePromptContext(
     effectiveAppContext,
     getCleanupAppAssignments(),
@@ -259,7 +241,6 @@ export async function postProcess(
   if (api.control.state !== "running") {
     cleanedText = normalizedRawText;
   } else if (llm && isLlmCleanupEnabled()) {
-    // Resolved cleanup config for both Freestyle Cloud and local-model paths.
     const {
       intensity,
       customPrompt,
@@ -269,66 +250,7 @@ export async function postProcess(
       overallTone,
     } = getEffectiveCleanupTones();
 
-    if (llm.provider === FREESTYLE_CLOUD_PROVIDER_ID) {
-      // Freestyle Cloud assembles its cleanup prompts server-side: it resolves
-      // the destination from appContext + appAssignments and applies the tone
-      // preferences we forward here, mirroring the local/direct-model path.
-      //
-      // The `beforeCleanup` hook still runs so its locally-decidable outputs
-      // are honored on the cloud path too: `skip` and `consume()`/`abort()`
-      // short-circuit the cloud call. `system` fragments are forwarded to the
-      // cloud so plugin-contributed prompt instructions (e.g. emoji insertion)
-      // are applied during cloud-side prompt assembly.
-      const promptHook = await plugins().run(
-        "beforeCleanup",
-        {
-          text: normalizedRawText,
-          appContext: parsedContext,
-          destination: resolvedDestination,
-        },
-        { system: [] as string[] },
-        api,
-      );
-
-      if (promptHook.skip || api.control.state !== "running") {
-        // `skip`/`consume()`/`abort()` short-circuit the cloud call, just like
-        // the local-model branch. Fall through to the shared tail (dictionary +
-        // `afterCleanup` + `Cleaned` event) with the raw text.
-        cleanedText = normalizedRawText;
-      } else {
-        const token = getSessionToken();
-        if (!token) throw new FreestyleCloudAuthError();
-        try {
-          const result = await postProcessWithFreestyleCloud({
-            token,
-            text: normalizedRawText,
-            appContext: effectiveAppContext,
-            ...(promptHook.system.length > 0
-              ? { systemFragments: promptHook.system }
-              : {}),
-          });
-          inputTokens = result.usage?.inputTokens ?? 0;
-          outputTokens = result.usage?.outputTokens ?? 0;
-          llmProvider = llm.provider;
-          llmModel = llm.model_id;
-          cleanedText = sanitizeTranscriptText(result.cleaned);
-        } catch (err) {
-          if (err instanceof FreestyleCloudAuthError) throw err;
-          // Transient network faults / upstream 5xx aren't app defects.
-          if (!isTransientCloudError(err)) captureException(err);
-          capture("post process failed", {
-            provider: llm.provider,
-            model: llm.model_id,
-            source,
-            app_name: parsedContext?.appName,
-            destination: resolvedDestination,
-            has_app_context: !!effectiveAppContext,
-          });
-          log.error(`Freestyle Cloud cleanup failed: ${err}`);
-          cleanedText = normalizedRawText;
-        }
-      }
-    } else if (!(await isCleanupModelSupported(llm.provider, llm.model_id))) {
+    if (!(await isCleanupModelSupported(llm.provider, llm.model_id))) {
       log.warn(
         `Skipping LLM cleanup: unsupported cleanup model ${llm.provider}/${llm.model_id}`,
       );
@@ -418,19 +340,10 @@ export async function postProcess(
           cleanedText = result.cleaned;
         } else {
           const err = cleanupError;
-          if (!isTransientCloudError(err)) captureException(err);
           void plugins().emit({
             type: FreestyleEventType.PipelineError,
             stage: PipelineStage.Cleanup,
             message: err instanceof Error ? err.message : String(err),
-          });
-          capture("post process failed", {
-            provider: llm.provider,
-            model: llm.model_id,
-            source,
-            app_name: parsedContext?.appName,
-            destination: resolvedDestination,
-            has_app_context: !!effectiveAppContext,
           });
           log.error(`LLM cleanup failed: ${err}`);
           cleanedText = result.cleaned;
@@ -460,15 +373,6 @@ export async function postProcess(
       }
     }
   }
-
-  capture("post process completed", {
-    source,
-    duration_ms: Date.now() - ppStart,
-    ...(llmModel ? { model: llmModel } : {}),
-    app_name: parsedContext?.appName,
-    destination: resolvedDestination,
-    has_app_context: !!effectiveAppContext,
-  });
 
   return {
     cleaned: cleanedText,

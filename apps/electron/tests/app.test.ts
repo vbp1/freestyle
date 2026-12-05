@@ -59,6 +59,7 @@ test.beforeAll(async () => {
         ...process.env,
         NODE_ENV: "development",
         FREESTYLE_DB_PATH: dbPath,
+        FREESTYLE_USER_DATA: userDataDir,
         FREESTYLE_E2E: "1",
         ELECTRON_DISABLE_SECURITY_WARNINGS: "true",
       },
@@ -206,16 +207,6 @@ test("sidebar navigation is rendered", async () => {
     return;
   }
 
-  // Signed out, /today shows the login gate instead of the shell — assert
-  // that page rather than a sidebar that deliberately isn't there.
-  const signIn = dashboardPage.getByRole("button", {
-    name: "Sign in via browser",
-  });
-  if (await signIn.isVisible().catch(() => false)) {
-    await expect(signIn).toBeEnabled();
-    return;
-  }
-
   await dashboardPage.waitForSelector("nav", { timeout: 10_000 });
   // The exact link count varies by state (signed-in hides the footer group,
   // advanced mode reveals Models, plugins append) — assert the core set.
@@ -223,18 +214,13 @@ test("sidebar navigation is rendered", async () => {
   expect(navLinks.length).toBeGreaterThanOrEqual(6);
 });
 
-// Runs LAST among the dashboard tests: completing onboarding changes the
-// window's route (and, signed out, lands on the login gate), which the
-// earlier tests must not inherit.
+// Run the onboarding test last because it changes the dashboard route.
 test("onboarding flow reaches the draft step and completes", async () => {
   test.skip(
     !dashboardPage.url().includes("/onboarding"),
     "onboarding is not active in this run",
   );
   const page = dashboardPage;
-
-  // Cloud step — E2E takes the skip affordance.
-  await page.getByRole("button", { name: "Skip for now (dev)" }).click();
 
   // Permissions step — E2E bypasses the OS grants.
   await page.getByRole("button", { name: "Continue" }).click();
@@ -256,4 +242,5 @@ test("onboarding flow reaches the draft step and completes", async () => {
   await finishButton.click();
 
   await page.waitForURL(/\/today/, { timeout: 15_000 });
+  await expect(page.locator('nav a[href="/settings"]')).toBeVisible();
 });

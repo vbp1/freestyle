@@ -41,8 +41,6 @@ export const queryKeys = {
 
   /** Installed plugins list (via `listPlugins`). */
   plugins: ["plugins"] as const,
-  /** Remote plugin catalog. */
-  pluginCatalog: ["plugin-catalog"] as const,
   pluginUpdates: {
     all: ["plugin-updates"] as const,
     list: (entries: PluginUpdateEntry[]) =>
@@ -65,14 +63,6 @@ export const queryKeys = {
     all: ["vocabulary"] as const,
     list: (page: number, search: string) =>
       ["vocabulary", page, search] as const,
-  },
-
-  cloud: {
-    orgs: ["cloud-orgs"] as const,
-    activeOrg: ["cloud-active-org"] as const,
-    accounts: ["cloud-accounts"] as const,
-    profileFields: ["cloud-profile-fields"] as const,
-    config: ["cloud-config"] as const,
   },
 } as const;
 

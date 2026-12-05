@@ -8,5 +8,5 @@
  * gives a natural pre-warm window while the user is still speaking.
  */
 export function shouldKeepStreamingUpstreamAlive(providerId: string): boolean {
-  return providerId !== "soniox" && providerId !== "freestyle-cloud";
+  return providerId !== "soniox";
 }

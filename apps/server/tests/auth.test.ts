@@ -14,7 +14,7 @@ afterEach(() => {
 
 describe("Bearer auth", () => {
   it("is disabled by default (no token configured)", async () => {
-    const res = await app.request("/api/device-id");
+    const res = await app.request("/api/settings");
     expect(res.status).toBe(200);
   });
 
@@ -26,13 +26,13 @@ describe("Bearer auth", () => {
 
   it("rejects requests without a token", async () => {
     setAuthToken(TOKEN);
-    const res = await app.request("/api/device-id");
+    const res = await app.request("/api/settings");
     expect(res.status).toBe(401);
   });
 
   it("rejects requests with the wrong token", async () => {
     setAuthToken(TOKEN);
-    const res = await app.request("/api/device-id", {
+    const res = await app.request("/api/settings", {
       headers: { Authorization: "Bearer wrong" },
     });
     expect(res.status).toBe(401);
@@ -40,7 +40,7 @@ describe("Bearer auth", () => {
 
   it("accepts requests with the correct token", async () => {
     setAuthToken(TOKEN);
-    const res = await app.request("/api/device-id", {
+    const res = await app.request("/api/settings", {
       headers: { Authorization: `Bearer ${TOKEN}` },
     });
     expect(res.status).toBe(200);
@@ -71,4 +71,19 @@ describe("Bearer auth", () => {
     // Not 401 — the auth gate passed (the upgrade itself may still fail later).
     expect(res.status).not.toBe(401);
   });
+});
+
+it.each([
+  "/api/auth/status",
+  "/api/device-id",
+  "/api/org/list",
+  "/api/config/cloud",
+  "/api/plugins/catalog",
+])("does not expose the retired route %s", async (path) => {
+  expect((await app.request(path)).status).toBe(404);
+});
+
+it("does not accept external telemetry events", async () => {
+  const res = await app.request("/api/telemetry", { method: "POST" });
+  expect(res.status).toBe(404);
 });

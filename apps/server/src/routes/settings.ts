@@ -29,11 +29,6 @@ import {
   configureNetwork,
   PROXY_URL_SETTING,
 } from "../lib/network.js";
-import { capture, invalidateTelemetrySetting } from "../lib/posthog.js";
-import {
-  pushSettingToCloud,
-  SYNCED_SETTING_KEYS,
-} from "../lib/preferences-sync.js";
 import { applyWhisperRetentionPolicy } from "../lib/whisper/server.js";
 
 /**
@@ -185,13 +180,6 @@ const settings = new Hono()
        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`,
     ).run(key, String(body.value));
 
-    // Mirror synced cleanup preferences up to Freestyle Cloud via the durable
-    // outbox (enqueues + flushes immediately, retries on failure), so a failed
-    // sync never affects the local write or the response.
-    if (SYNCED_SETTING_KEYS.has(key)) {
-      pushSettingToCloud(key, String(body.value));
-    }
-
     if (key === "mlx_asr_keep_alive_minutes") {
       applyMlxAsrRetentionPolicy();
     }
@@ -207,24 +195,12 @@ const settings = new Hono()
       configureNetwork();
     }
 
-    // Don't capture internal/system keys
-    const skipKeys = new Set(["posthog_device_id", "telemetry_enabled"]);
-    if (key === "telemetry_enabled") {
-      invalidateTelemetrySetting();
-    }
-    if (!skipKeys.has(key)) {
-      capture("setting updated", { key });
-    }
-
     return c.json({ key, value: body.value });
   })
   .delete("/:key", (c) => {
     const db = getDb();
     const key = c.req.param("key");
     db.prepare("DELETE FROM settings WHERE key = ?").run(key);
-    if (key === "telemetry_enabled") {
-      invalidateTelemetrySetting();
-    }
     // Deleting the proxy/CA key must also reset the global dispatcher, mirroring
     // the PUT path — otherwise a stale proxy/CA lingers until the next restart.
     if (key === PROXY_URL_SETTING || key === CA_CERT_PATH_SETTING) {

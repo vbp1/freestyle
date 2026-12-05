@@ -3,11 +3,6 @@ import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import { getDb } from "../lib/db.js";
 import {
-  FREESTYLE_CLOUD_CLEANUP_MODEL_ID,
-  FREESTYLE_CLOUD_PROVIDER_ID,
-  FREESTYLE_CLOUD_TRANSCRIBE_MODEL_ID,
-} from "../lib/freestyle-cloud.js";
-import {
   LEGACY_MLX_ASR_MODELS,
   MLX_ASR_MODELS,
   MLX_ASR_PROVIDER_ID,
@@ -16,7 +11,6 @@ import {
 import { getMlxModelStatus } from "../lib/mlx-asr/models.js";
 import { reconcileUnsupportedMlxVoiceDefault } from "../lib/mlx-asr/reconcile.js";
 import { canRunMlxAsr } from "../lib/mlx-asr/server.js";
-import { capture } from "../lib/posthog.js";
 import {
   LEGACY_WHISPER_MODELS,
   WHISPER_MODELS,
@@ -126,14 +120,6 @@ const LOCAL_MLX_VOICE_MODELS: AvailableModel[] = [
 // registry is deliberately NOT merged for voice — untested model noise.
 const BUILTIN_VOICE_MODELS: AvailableModel[] = [
   {
-    provider_id: FREESTYLE_CLOUD_PROVIDER_ID,
-    provider_name: "Freestyle Transcribe",
-    model_id: FREESTYLE_CLOUD_TRANSCRIBE_MODEL_ID,
-    model_name: "Freestyle Transcribe",
-    family: "freestyle",
-    type: "voice",
-  },
-  {
     provider_id: "openai",
     provider_name: "OpenAI",
     model_id: "openai/gpt-4o-transcribe",
@@ -219,15 +205,6 @@ const CURATED_LLM_IDS = new Set([
 ]);
 
 const BUILTIN_LLM_MODELS: AvailableModel[] = [
-  {
-    provider_id: FREESTYLE_CLOUD_PROVIDER_ID,
-    provider_name: "Freestyle Transcribe",
-    model_id: FREESTYLE_CLOUD_CLEANUP_MODEL_ID,
-    model_name: "Freestyle Transcribe Cleanup",
-    family: "freestyle",
-    type: "llm",
-    curated: true,
-  },
   {
     provider_id: "groq",
     provider_name: "Groq",
@@ -331,7 +308,6 @@ export async function isCleanupModelSupported(
 ): Promise<boolean> {
   if (providerId === "local-llm") return true;
   if (providerId in LLM_GATEWAYS) return true;
-  if (providerId === FREESTYLE_CLOUD_PROVIDER_ID) return true;
 
   try {
     const registry = await fetchModelsFromRegistry();
@@ -494,6 +470,9 @@ const models = new Hono()
   .post("/configured", zValidator("json", configureModelSchema), (c) => {
     const db = getDb();
     const body = c.req.valid("json");
+    if (body.provider === "freestyle-cloud") {
+      return c.json({ error: "Unsupported provider" }, 400);
+    }
 
     // If setting as default, unset any existing default for this type
     if (body.is_default) {
@@ -518,14 +497,6 @@ const models = new Hono()
         body.is_default ? 1 : 0,
       );
 
-    capture("model configured", {
-      provider: body.provider,
-      model_id: body.model_id,
-      model_name: body.model_name,
-      type: body.type,
-      is_default: body.is_default ?? false,
-    });
-
     return c.json({ id: result.lastInsertRowid, ...body }, 201);
   })
   .put("/configured/:id/default", (c) => {
@@ -549,35 +520,13 @@ const models = new Hono()
     );
     db.prepare("UPDATE model_configs SET is_default = 1 WHERE id = ?").run(id);
 
-    capture("default model changed", {
-      type: row.type,
-      provider: row.provider,
-      model_id: row.model_id,
-    });
-
     return c.json({ ok: true });
   })
   .delete("/configured/:id", (c) => {
     const db = getDb();
     const id = Number(c.req.param("id"));
 
-    const row = db
-      .prepare(
-        "SELECT provider, model_id, type FROM model_configs WHERE id = ?",
-      )
-      .get(id) as
-      | { provider: string; model_id: string; type: string }
-      | undefined;
-
     db.prepare("DELETE FROM model_configs WHERE id = ?").run(id);
-
-    if (row) {
-      capture("model deleted", {
-        provider: row.provider,
-        model_id: row.model_id,
-        type: row.type,
-      });
-    }
 
     return c.json({ ok: true });
   });

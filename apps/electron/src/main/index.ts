@@ -47,12 +47,10 @@ import { electronApp, is, optimizer } from "@electron-toolkit/utils";
 import {
   type AppType,
   activateManagedMlxRuntimeForAppVersion,
-  captureException,
   closeDb,
   disposeServerPlugins,
   prefetchManagedMlxRuntimeForAppRelease,
   reconcileUnsupportedMlxVoiceDefault,
-  shutdownPosthog,
   startServer as startFreestyleServer,
   stopMlxServer,
   stopWhisperServer,
@@ -150,7 +148,7 @@ try {
 }
 
 // Global crash handlers — without these, errors in the main process vanish
-// silently (no console in a packaged app). Log + report to PostHog, then for a
+// silently (no console in a packaged app). Log the error, then for a
 // truly uncaught exception show a dialog and quit, since process state is
 // unknown after that point.
 let isHandlingFatal = false;
@@ -158,11 +156,6 @@ process.on("uncaughtException", (err, origin) => {
   if (isHandlingFatal) return;
   isHandlingFatal = true;
   log.error(`Uncaught exception (${origin}): ${err?.stack ?? String(err)}`);
-  try {
-    captureException(err, { source: "main", origin });
-  } catch {
-    // never let reporting block the crash path
-  }
   try {
     dialog.showMessageBoxSync({
       type: "error",
@@ -175,9 +168,7 @@ process.on("uncaughtException", (err, origin) => {
   } catch {
     // dialog may be unavailable before the app is ready
   }
-  void shutdownPosthog()
-    .catch(() => {})
-    .finally(() => app.exit(1));
+  app.exit(1);
 });
 
 process.on("unhandledRejection", (reason) => {
@@ -188,14 +179,6 @@ process.on("unhandledRejection", (reason) => {
         : String(reason)
     }`,
   );
-  try {
-    captureException(
-      reason instanceof Error ? reason : new Error(String(reason)),
-      { source: "main", kind: "unhandledRejection" },
-    );
-  } catch {
-    // best-effort
-  }
 });
 
 const DEFAULT_PORT = 4649;
@@ -2567,38 +2550,6 @@ app.whenReady().then(async () => {
     }
   });
 
-  ipcMain.handle("cloud:prompt-sign-in", async () => {
-    const { response } = await dialog.showMessageBox({
-      type: "info",
-      message: "Sign in to Freestyle Transcribe",
-      detail:
-        "Freestyle Transcribe needs you to sign in before it can transcribe or clean up text. Open Models settings to sign in or switch providers.",
-      buttons: ["Open Models", "Not Now"],
-      defaultId: 0,
-      cancelId: 1,
-    });
-    if (response !== 0) return false;
-    showSettingsWindow("/settings/models");
-    return true;
-  });
-
-  // Shown when Freestyle Cloud reports its weekly usage limit is exhausted.
-  // This build sells nothing, so the way out is a different voice model.
-  ipcMain.handle("cloud:prompt-usage-limit", async () => {
-    const { response } = await dialog.showMessageBox({
-      type: "info",
-      message: "Usage limit reached",
-      detail:
-        "You've used your Freestyle Cloud dictation for this week. Switch to a local or bring-your-own-key model in Settings > Models to keep dictating.",
-      buttons: ["Open Models", "Not Now"],
-      defaultId: 0,
-      cancelId: 1,
-    });
-    if (response !== 0) return false;
-    showSettingsWindow("/settings/models");
-    return true;
-  });
-
   ipcMain.handle(
     "dialog:show-error",
     async (_event, title: string, detail: string) => {
@@ -2712,10 +2663,6 @@ app.whenReady().then(async () => {
   // Set database path for the server before any API calls
   process.env.FREESTYLE_DB_PATH = join(app.getPath("userData"), "freestyle.db");
 
-  process.env.FREESTYLE_ENV = is.dev ? "development" : "production";
-  // Expose the app version to the in-process server so PostHog events
-  // (including autocaptured exceptions) carry the release they came from.
-  process.env.FREESTYLE_APP_VERSION = app.getVersion();
   if (!is.dev) {
     process.env.FREESTYLE_MLX_ASR_RELEASE_TAG ||= app.getVersion();
   }
@@ -2881,6 +2828,11 @@ app.whenReady().then(async () => {
 
   if (!is.dev) {
     const autoUpdateEnabled = readSettings().autoUpdate !== false;
+    // Keep the updater's per-install rollout ID off the network.
+    autoUpdater.requestHeaders = {
+      ...autoUpdater.requestHeaders,
+      "x-user-staging-id": "",
+    };
     autoUpdater.autoDownload = autoUpdateEnabled;
     autoUpdater.autoInstallOnAppQuit = true;
     autoUpdater.logger = createAppLogger("updater");

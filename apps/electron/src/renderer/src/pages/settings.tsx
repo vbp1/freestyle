@@ -44,11 +44,9 @@ import {
   getLocalApiBase,
   refreshApiBase,
 } from "@renderer/lib/api";
-import { useCloudAuth } from "@renderer/lib/auth-context";
 import { requestMicAccess, resolveMicStatus } from "@renderer/lib/permissions";
 import { IS_LINUX, IS_MAC, IS_WINDOWS } from "@renderer/lib/platform";
 import { queryKeys, settingsQueryOptions } from "@renderer/lib/query";
-import { useCloudConfig } from "@renderer/lib/use-cloud-config";
 import { cn } from "@renderer/lib/utils";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -156,8 +154,6 @@ function parseLanguagesSetting(s: Record<string, string>): string[] {
 export default function SettingsPage(): React.JSX.Element {
   const { t } = useTranslation();
   const { theme, setTheme } = useTheme();
-  const { user } = useCloudAuth();
-  const { data: cloudConfig } = useCloudConfig(!!user);
   const [devices, setDevices] = useState<AudioDevice[]>([]);
   const [selectedDevice, setSelectedDevice] = useState<string>("");
   const [hotkey, setHotkey] = useState(
@@ -197,9 +193,7 @@ export default function SettingsPage(): React.JSX.Element {
     [devices, t],
   );
 
-  // Full transcription-language set from the cloud (all Soniox languages,
-  // region-ordered), falling back to the bundled list when offline.
-  const languageOptions = useLanguageOptions(cloudConfig?.suggestedLanguages);
+  const languageOptions = useLanguageOptions();
 
   // Translate mode enforces a single output language, so it only applies when
   // exactly one language is selected. Its label is that language's name.

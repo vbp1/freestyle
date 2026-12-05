@@ -67,10 +67,6 @@ const api = {
     ipcRenderer.invoke("logs:open-folder"),
   openExternal: (url: string): Promise<boolean> =>
     ipcRenderer.invoke("open:external", url),
-  cloudPromptSignIn: (): Promise<boolean> =>
-    ipcRenderer.invoke("cloud:prompt-sign-in"),
-  cloudPromptUsageLimit: (): Promise<boolean> =>
-    ipcRenderer.invoke("cloud:prompt-usage-limit"),
   onHotkeyDown: (callback: () => void): (() => void) => {
     const handler = (): void => callback();
     ipcRenderer.on("hotkey:down", handler);

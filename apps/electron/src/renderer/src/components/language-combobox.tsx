@@ -1,21 +1,16 @@
 /**
  * Searchable transcription-language picker.
  *
- * Sources its options from the cloud `suggestedLanguages` (the full
- * Soniox-supported set, pre-sorted for the user's region) and falls back to the
- * small bundled list when offline / signed out. Two presentations share the same
- * searchable list body:
+ * Uses the bundled transcription language list.
  *
  *   - {@link LanguageCombobox} — a Select-like trigger + popover, for settings.
  *   - {@link LanguagePickerDialog} — a modal "See all" list, for onboarding.
  */
 
-import type { SuggestedLanguage } from "@freestyle-voice/validations";
 import {
   filterLanguageOptions,
   type LanguageChoice,
   MAX_LANGUAGES,
-  resolveLanguageOptions,
 } from "@freestyle-voice/validations";
 import { Button } from "@renderer/components/ui/button";
 import {
@@ -36,8 +31,7 @@ import { Check, Languages, Plus, Search, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-/** Local fallback options (used when the cloud config is unavailable). */
-function useLocalFallback(): LanguageChoice[] {
+export function useLanguageOptions(): LanguageChoice[] {
   const { t } = useTranslation();
   return useMemo(
     () => [
@@ -53,17 +47,6 @@ function useLocalFallback(): LanguageChoice[] {
       })),
     ],
     [t],
-  );
-}
-
-/** Resolve the ordered option list from cloud suggestions + local fallback. */
-export function useLanguageOptions(
-  suggested: SuggestedLanguage[] | undefined,
-): LanguageChoice[] {
-  const fallback = useLocalFallback();
-  return useMemo(
-    () => resolveLanguageOptions(suggested, fallback),
-    [suggested, fallback],
   );
 }
 

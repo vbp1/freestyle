@@ -1,6 +1,5 @@
 import { parseDisabledPlugins } from "@freestyle-voice/validations";
 import type {
-  PluginCatalogEntry,
   PluginInfo,
   PluginUpdateCheck,
   PluginUpdateResult,
@@ -9,7 +8,7 @@ import { getClient } from "./api";
 
 /**
  * Renderer-side plugin management, talking to the server over the typed `hc`
- * client. Discovery, install/uninstall, catalog, and asset serving all live
+ * client. Discovery, install/uninstall and asset serving all live
  * server-side now; this replaces the old `window.api.*` plugin IPC.
  *
  * Every call is bounded by a timeout — a stalled (or remote, unreachable)
@@ -62,21 +61,6 @@ export async function setPluginEnabled(
   // Reload the server's registry so the change takes effect immediately.
   await client.api.plugins.reload.$post({}, timeout(FETCH_TIMEOUT_MS));
   return listPlugins();
-}
-
-/**
- * The installable plugin catalog. The server proxies this from the cloud
- * registry (`GET /api/plugins/catalog`), which returns an untyped JSON body, so
- * the `{ plugins }` shape is asserted here.
- */
-export async function getPluginCatalog(): Promise<PluginCatalogEntry[]> {
-  const res = await getClient().api.plugins.catalog.$get(
-    {},
-    timeout(FETCH_TIMEOUT_MS),
-  );
-  if (!res.ok) throw new Error(`catalog fetch failed: HTTP ${res.status}`);
-  const body = (await res.json()) as { plugins?: PluginCatalogEntry[] };
-  return body.plugins ?? [];
 }
 
 /** Install a plugin by npm name (the server reloads its registry itself). */

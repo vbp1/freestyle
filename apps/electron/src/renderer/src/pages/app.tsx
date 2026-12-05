@@ -1,4 +1,3 @@
-import { capture } from "@renderer/lib/analytics";
 import {
   apiFetch,
   getApiBase,
@@ -146,13 +145,7 @@ type PillState =
  * recoveries in progress (a turning ring); the rest are stalled (an alert
  * ring).
  */
-type PillNotice =
-  | "reconnecting"
-  | "retrying"
-  | "sign-in"
-  | "limit"
-  | "unavailable"
-  | null;
+type PillNotice = "retrying" | "unavailable" | null;
 
 /** The waveform is either live, settling, or showing transcription progress. */
 type BarMode = "listening" | "settling" | "speaking";
@@ -353,9 +346,6 @@ interface TranscribeResult {
   raw: string;
   cleaned: string;
   error?: string;
-  cloudAuthRequired?: boolean;
-  usageExceeded?: boolean;
-  providerCategory?: string;
   /**
    * Terminal pipeline disposition from the server. A plugin that called
    * `api.control.consume()`/`abort()` in a server hook resolves to
@@ -364,15 +354,6 @@ interface TranscribeResult {
    */
   disposition?: "deliver" | "suppressed" | "aborted";
 }
-
-/**
- * Error text attached to usage-limit results. The interactive prompt (with a
- * way into model settings) is shown by the main process via
- * `window.api.cloudPromptUsageLimit()` — this string only surfaces where a plain
- * error message is needed.
- */
-const USAGE_LIMIT_DIALOG_MESSAGE =
-  "You've used your Freestyle Cloud dictation for this week. Switch to a local or bring-your-own-key model in Settings > Models to keep dictating.";
 
 /**
  * The app context (process name + window title) can contain characters
@@ -400,9 +381,7 @@ export default function AppPage(): React.JSX.Element {
   const [pillSide, setPillSide] = useState<"center" | "right">("center");
   const [cancelMode, setCancelMode] = useState<PillCancelMode>("hover");
   const [pillNotice, setPillNoticeState] = useState<PillNotice>(null);
-  const pillNoticeRef = useRef<PillNotice>(null);
   const setPillNotice = useCallback((notice: PillNotice) => {
-    pillNoticeRef.current = notice;
     setPillNoticeState(notice);
   }, []);
   const [canRetry, setCanRetry] = useState(false);
@@ -413,7 +392,6 @@ export default function AppPage(): React.JSX.Element {
 
   const supportsSessionTransportRef = useRef(false);
   const recordingSessionUsesTransportRef = useRef(false);
-  const providerCategoryRef = useRef<string | null>(null);
   const streamSessionErrorRef = useRef<{
     message: string;
     code?: string;
@@ -519,7 +497,7 @@ export default function AppPage(): React.JSX.Element {
   );
 
   // ---- Queue drain ----
-  // biome-ignore lint/correctness/useExhaustiveDependencies: drainQueue only reads refs plus hidePill, which is declared later in this component, so adding it to the deps array would reference it before initialization (TDZ). The empty array is intentional.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Called through refs after mount. Some referenced callbacks are declared below.
   const drainQueue = useCallback(async () => {
     if (drainingRef.current) {
       drainAgainRef.current = true;
@@ -566,16 +544,6 @@ export default function AppPage(): React.JSX.Element {
 
       const nonEmpty = results.filter(isDeliverable);
       if (nonEmpty.length === 0) {
-        if (results.some((r) => r.cloudAuthRequired)) {
-          hidePill();
-          void window.api.cloudPromptSignIn();
-          return;
-        }
-        if (results.some((r) => r.usageExceeded)) {
-          hidePill();
-          void window.api.cloudPromptUsageLimit();
-          return;
-        }
         const errMsg = results.find((r) => r.error)?.error;
         if (errMsg) {
           failedTranscriptionErrorRef.current = errMsg;
@@ -617,16 +585,6 @@ export default function AppPage(): React.JSX.Element {
               data.disposition && data.disposition !== "deliver"
                 ? ""
                 : data.cleaned || combined;
-          } else if (res.status === 401) {
-            const body = (await res.json().catch(() => null)) as {
-              error?: string;
-            } | null;
-            if (body?.error === "cloud_auth_required") {
-              hidePill();
-              void window.api.cloudPromptSignIn();
-              return;
-            }
-            finalText = combined;
           } else {
             finalText = combined;
           }
@@ -717,17 +675,6 @@ export default function AppPage(): React.JSX.Element {
       // North-star usage metric: fires exactly once per completed dictation,
       // at the single point where single-chunk and multi-chunk paths converge
       // and text is delivered to the user.
-      const providerCategory =
-        nonEmpty.find((r) => r.providerCategory)?.providerCategory ??
-        providerCategoryRef.current ??
-        undefined;
-      capture("dictation completed", {
-        segments: nonEmpty.length,
-        multi_segment: nonEmpty.length > 1,
-        output_mode: _outputMode,
-        char_count: finalText.length,
-        provider_category: providerCategory,
-      });
 
       if (
         !recordingActiveRef.current &&
@@ -773,36 +720,15 @@ export default function AppPage(): React.JSX.Element {
       })
         .then(async (res) => {
           if (!res.ok) {
-            const body = (await res.json().catch(() => null)) as {
-              error?: string;
-            } | null;
-            if (res.status === 401 && body?.error === "cloud_auth_required") {
-              return {
-                raw: "",
-                cleaned: "",
-                error: "Sign in to Freestyle Transcribe",
-                cloudAuthRequired: true,
-              };
-            }
-            if (res.status === 429 && body?.error === "usage_exceeded") {
-              return {
-                raw: "",
-                cleaned: "",
-                error: USAGE_LIMIT_DIALOG_MESSAGE,
-                usageExceeded: true,
-              };
-            }
             return { raw: "", cleaned: "", error: errorMsg };
           }
           const data = (await res.json()) as {
             raw?: string;
             cleaned?: string;
-            provider_category?: string;
           };
           return {
             raw: (data.raw || "").trim(),
             cleaned: (data.cleaned || data.raw || "").trim(),
-            providerCategory: data.provider_category,
           };
         })
         .catch(() => ({ raw: "", cleaned: "", error: errorMsg }));
@@ -840,15 +766,8 @@ export default function AppPage(): React.JSX.Element {
           // commit to the streaming path, which captured no audio → "No audio
           // captured". This is the first-dictation-after-restart failure.
           supportsSessionTransportRef.current = config.sessionTransport;
-          if (config.providerCategory) {
-            providerCategoryRef.current = config.providerCategory;
-          }
         },
-        onReady: () => {
-          if (pillNoticeRef.current === "reconnecting") {
-            setPillNotice(null);
-          }
-        },
+        onReady: () => {},
         onConnectionState: (connectionState: StreamerConnectionState) => {
           if (
             connectionState === "reconnecting" ||
@@ -860,13 +779,6 @@ export default function AppPage(): React.JSX.Element {
               )
             ) {
               return;
-            }
-            if (
-              pillActiveRef.current &&
-              recordingSessionUsesTransportRef.current &&
-              providerCategoryRef.current === "freestyle_cloud"
-            ) {
-              setPillNotice("reconnecting");
             }
           }
           // A reconnected socket is not yet a working session — the notice
@@ -895,44 +807,12 @@ export default function AppPage(): React.JSX.Element {
         },
         onError: (msg, code) => {
           const resolver = streamResolverRef.current;
-          // Cloud auth expiry and usage limits are terminal — don't fall back
-          // to REST (it would just re-hit the same cloud error). Surface them
-          // directly, or flag the pending result so the drain loop does.
-          if (code === "cloud_auth_required") {
-            streamResolverRef.current = null;
-            if (resolver) {
-              resolver({ raw: "", cleaned: "", cloudAuthRequired: true });
-            } else if (wantsMicRef.current) {
-              streamSessionErrorRef.current = { message: msg, code };
-              setPillNotice("sign-in");
-            } else if (pillActiveRef.current) {
-              hidePill();
-              void window.api.cloudPromptSignIn();
-            }
-            return;
-          }
-          if (code === "usage_exceeded") {
-            streamResolverRef.current = null;
-            if (resolver) {
-              resolver({ raw: "", cleaned: "", usageExceeded: true });
-            } else if (wantsMicRef.current) {
-              streamSessionErrorRef.current = { message: msg, code };
-              setPillNotice("limit");
-            } else if (pillActiveRef.current) {
-              hidePill();
-              void window.api.cloudPromptUsageLimit();
-            }
-            return;
-          }
           if (resolver) {
             resolveStreamingWithFallback(msg);
             return;
           }
           if (wantsMicRef.current && recordingSessionUsesTransportRef.current) {
             streamSessionErrorRef.current = { message: msg, code };
-            if (providerCategoryRef.current === "freestyle_cloud") {
-              setPillNotice("unavailable");
-            }
             return;
           }
           if (!pillActiveRef.current) return;
@@ -1581,19 +1461,6 @@ export default function AppPage(): React.JSX.Element {
 
       const streamError = streamSessionErrorRef.current;
       streamSessionErrorRef.current = null;
-      if (streamError?.code === "cloud_auth_required") {
-        streamerRef.current.cancel();
-        hidePill();
-        void window.api.cloudPromptSignIn();
-        return;
-      }
-      if (streamError?.code === "usage_exceeded") {
-        streamerRef.current.cancel();
-        hidePill();
-        void window.api.cloudPromptUsageLimit();
-        return;
-      }
-
       const transportFailure =
         streamError?.message ??
         (!streamerRef.current.isConnected()
@@ -1722,22 +1589,6 @@ export default function AppPage(): React.JSX.Element {
             error?: string;
             detail?: string;
           } | null;
-          if (res.status === 401 && body?.error === "cloud_auth_required") {
-            return {
-              raw: "",
-              cleaned: "",
-              error: "Sign in to Freestyle Transcribe",
-              cloudAuthRequired: true,
-            };
-          }
-          if (res.status === 429 && body?.error === "usage_exceeded") {
-            return {
-              raw: "",
-              cleaned: "",
-              error: USAGE_LIMIT_DIALOG_MESSAGE,
-              usageExceeded: true,
-            };
-          }
           const msg =
             body?.detail ||
             body?.error ||
@@ -1747,13 +1598,11 @@ export default function AppPage(): React.JSX.Element {
         const data = (await res.json()) as {
           raw?: string;
           cleaned?: string;
-          provider_category?: string;
           disposition?: "deliver" | "suppressed" | "aborted";
         };
         return {
           raw: (data.raw || "").trim(),
           cleaned: (data.cleaned || data.raw || "").trim(),
-          providerCategory: data.provider_category,
           disposition: data.disposition,
         };
       })
@@ -2021,7 +1870,6 @@ export default function AppPage(): React.JSX.Element {
   // single mark at its right-hand end. Prose belongs in the card; the capsule
   // sits over whatever the user is actually doing, so it only ever earns a
   // glyph, and the words behind it are in the tooltip and to screen readers.
-  const isFreestyleCloud = providerCategoryRef.current === "freestyle_cloud";
   const showErrorCard = state === "error";
   const showCard = showErrorCard;
   const active = state !== "idle";
@@ -2073,26 +1921,15 @@ export default function AppPage(): React.JSX.Element {
   // here is a spinner and a stalled one is the alert mark.
   const statusLabel = showCard
     ? null
-    : pillNotice === "reconnecting"
-      ? "Reconnecting"
-      : pillNotice === "retrying"
-        ? "Retrying"
-        : pillNotice === "sign-in"
-          ? "Sign in needed"
-          : pillNotice === "limit"
-            ? "Limit reached"
-            : pillNotice === "unavailable"
-              ? isFreestyleCloud
-                ? "Cloud offline"
-                : "Unavailable"
-              : pasteTargetMissing
-                ? "Nowhere to paste"
-                : null;
+    : pillNotice === "retrying"
+      ? "Retrying"
+      : pillNotice === "unavailable"
+        ? "Unavailable"
+        : pasteTargetMissing
+          ? "Nowhere to paste"
+          : null;
   const statusIsAlert =
-    pillNotice === "unavailable" ||
-    pillNotice === "sign-in" ||
-    pillNotice === "limit" ||
-    (!pillNotice && pasteTargetMissing);
+    pillNotice === "unavailable" || (!pillNotice && pasteTargetMissing);
 
   // Only worth showing when more than one dictation is stacked up; a single
   // in-flight transcription is already implied by the sweeping waveform. A
@@ -2105,14 +1942,7 @@ export default function AppPage(): React.JSX.Element {
       : elapsedLabel;
   const wantsStatus = !showCard && !exiting && !!(statusLabel || statusCount);
 
-  const cardTitle =
-    pillNotice === "sign-in"
-      ? "Sign in to continue"
-      : pillNotice === "limit"
-        ? "Weekly limit reached"
-        : isFreestyleCloud
-          ? "Cloud offline"
-          : "Transcription failed";
+  const cardTitle = "Transcription failed";
   const cardBody = failedTranscriptionErrorRef.current;
 
   const status = {
