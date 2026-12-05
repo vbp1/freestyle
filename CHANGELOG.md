@@ -1,4 +1,23 @@
 # Changelog
+
+## 0.9.0
+
+### Changes
+
+- Removed Freestyle Cloud sign-in, profiles, organization settings, sync,
+  managed transcription and cleanup models, and the hosted plugin catalog.
+- Local setup and the dashboard now open without a Freestyle account.
+  On-device models and third-party providers configured with your own API
+  keys are available.
+- Removed outbound product analytics and crash reporting. Update checks no
+  longer send the per-install rollout identifier.
+- Moved the recording indicator to the caret on Windows when available.
+  Dictation avoids pasting when there is no valid target.
+
+### Fixes
+
+- Discarded crashed recording indicator windows to avoid a restart loop.
+
 ## 0.8.0
 
 First release of this fork. Based on upstream 0.7.1, which is the last
